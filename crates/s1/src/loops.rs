@@ -226,6 +226,14 @@ impl Loops {
         &self.state
     }
 
+    /// The objects a step resolves against: the closure of the population's
+    /// members plus whatever it has minted. Borrowed read-only, because a caller
+    /// that could put into it would be minting objects the store does not hold —
+    /// which is what [`Loops::new_objects`] exists to keep in step.
+    pub fn registry(&self) -> &InMemoryRegistry {
+        &self.registry
+    }
+
     /// The fence changes when the lease is renewed, and the journal records it.
     pub fn set_fence(&mut self, fence: Fence) {
         self.fence = fence;
@@ -256,6 +264,22 @@ impl Loops {
             ) else {
                 continue;
             };
+            // The policy the *event* names against the policy in force. C6 copies
+            // the hash its settings carry into the proposal, and C9's whole
+            // guarantee is that a result names the policy it was judged under — so
+            // judging a candidate proposed under one policy against another is
+            // exactly the "the thresholds were lowered to let this through" failure
+            // the hash exists to rule out. Refused and said out loud, because the
+            // alternative is a queue of proposals nobody can approve
+            // (`explain` would block every one of them on the mismatch).
+            if proposed.gate_policy != self.gate_policy.id {
+                eprintln!(
+                    "s1: {} was proposed under gate policy {} and this shard judges under {}, \
+                     so it is not queued",
+                    proposed.unit, proposed.gate_policy, self.gate_policy.id
+                );
+                continue;
+            }
             let Some(candidate) = Resolver::unit(&self.registry, &proposed.unit) else {
                 continue;
             };
@@ -362,6 +386,21 @@ impl Loops {
     /// fitted.
     pub fn with_regions(&mut self, regions: BTreeMap<String, String>) {
         self.regions = regions;
+    }
+
+    /// The policy this population's promotions are judged under.
+    ///
+    /// Set by the caller from the log ([`fold_policy_ref`] and
+    /// [`crate::promote::policy_of`]), because the loops hold no store. Until it is
+    /// set this is C9's own default, which is a *different* policy with a different
+    /// hash — so a proposal naming the configured one is refused by
+    /// [`Loops::proposals`] rather than judged under rules nobody wrote down.
+    pub fn set_gate_policy(&mut self, policy: GatePolicy) {
+        self.gate_policy = policy;
+    }
+
+    pub fn gate_policy(&self) -> &GatePolicy {
+        &self.gate_policy
     }
 
     /// The gate results of the last judgement, for the caller to record against
@@ -982,29 +1021,74 @@ pub fn bootstrap_state(
 ///
 /// `approve` could not work without it: the handler needed "the gate policy and the
 /// Optimizer's standing from the log, which the writer loop does not yet load".
-pub fn replay_standing(events: &[Event]) -> OptimizerStanding {
-    fold_standing(OptimizerStanding::default(), events)
+pub fn replay_standing(
+    events: &[Event],
+    now: agent_contracts::types::Timestamp,
+) -> OptimizerStanding {
+    fold_standing(OptimizerStanding::default(), events, now)
 }
 
 /// The same fold, continued over another page of the log.
 ///
 /// Paged rather than whole, because the log is read in pages and a standing built
 /// from only the first page would say the Optimizer had earned less than it has.
-pub fn fold_standing(mut standing: OptimizerStanding, events: &[Event]) -> OptimizerStanding {
+///
+/// **Only a human's approval qualifies the Optimizer, and only after it has
+/// survived.** Three things this fold got wrong, each of which made the standing
+/// claim more than the log supports — and the Optimizer's standing is exactly the
+/// thing that decides whether a machine may approve its own output:
+///
+/// * it counted an **Optimizer's** own approvals towards the record that lets the
+///   Optimizer approve, which is a loop: twenty self-approvals would have qualified
+///   it. C9 says "consecutive *human-approved* promotions", so the actor is read and
+///   an `optimizer:` decision counts for nothing here;
+/// * it counted a promotion the moment it was approved, where
+///   [`OptimizerStanding::is_clean`] requires it to have survived
+///   [`agent_promotion::approval::DEMOTION_WINDOW_MS`] without a demotion — so a
+///   deployment could have qualified a class in an afternoon;
+/// * it read the class out of a `class` field, and the event C9 defines
+///   ([`agent_contracts::events::Decided`]) has no such field: the class is
+///   `scope`. So in a running service **no approval was ever counted at all**, which
+///   is what hid the other two. `class` is still read as a fallback, because a
+///   `demoted` event's class — when a service can derive one — is not a decision's
+///   scope.
+pub fn fold_standing(
+    mut standing: OptimizerStanding,
+    events: &[Event],
+    now: agent_contracts::types::Timestamp,
+) -> OptimizerStanding {
     for event in events {
         match event.kind.as_str() {
             "approved" => {
-                if let Some(class) = class_of(event) {
-                    *standing.clean_promotions.entry(class).or_insert(0) += 1;
+                let Some(class) = class_of(event) else {
+                    continue;
+                };
+                // The decider, as C9 spells it: `human:<id>` or `optimizer:<id>`.
+                let human = event
+                    .data
+                    .get("actor")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(agent_promotion::approval::Actor::parse)
+                    .map(|actor| actor.is_human())
+                    .unwrap_or(false);
+                if human && OptimizerStanding::is_clean(event.ts, None, now) {
+                    standing.clean_promotion(class);
                 }
             }
             // A demotion returns the class to human approval and resets the run of
             // clean promotions: the point of the counter is *consecutive* ones, so a
             // demotion that only decremented it would let a bad class creep back.
+            //
+            // `Demoted` names a *deployment* and no class, and deriving one needs a
+            // bundle-to-proposal map that this service cannot build (`build_bundle`
+            // refuses for want of a router). So the conservative half is applied to
+            // every class — a demotion restarts every count — and `revoked`, which
+            // is permanent until re-earned, is set only for a class the event
+            // actually names.
             "demoted" => {
+                standing.clean_promotions.clear();
                 if let Some(class) = class_of(event) {
                     standing.revoked.insert(class);
-                    standing.clean_promotions.remove(&class);
                 }
             }
             "rejected" => {
@@ -1018,11 +1102,44 @@ pub fn fold_standing(mut standing: OptimizerStanding, events: &[Event]) -> Optim
     standing
 }
 
+/// The gate policy the log says is in force.
+///
+/// **The hash comes from the log and the bytes come from the store.** Every event
+/// in the promotion chain names the policy it was judged under — C6's
+/// `promotion_proposed.gate_policy`, a `gate_result.policy`, a decision's
+/// `policy_hash` — so "which policy is this shard judging under" is a fold like
+/// every other read model here, and not a line in a config file that a reader
+/// cannot check against what was actually done. The latest naming wins: a policy
+/// change is a new hash appearing in the log, never an edit.
+///
+/// `None` means the shard has judged nothing yet, and the caller falls back to the
+/// hash its `[search]` section names — which C6 then copies into the first
+/// proposal, putting it in the log and making this fold authoritative from then on.
+pub fn fold_policy_ref(events: &[Event]) -> Option<HashId> {
+    let mut latest = None;
+    for event in events {
+        let named = match event.kind.as_str() {
+            "promotion_proposed" => event.data.get("gate_policy"),
+            "gate_result" => event.data.get("policy"),
+            "approved" | "rejected" => event.data.get("policy_hash"),
+            _ => None,
+        };
+        if let Some(hash) = named
+            .cloned()
+            .and_then(|v| serde_json::from_value::<HashId>(v).ok())
+        {
+            latest = Some(hash);
+        }
+    }
+    latest
+}
+
 /// The change class an approval or demotion event is about.
 fn class_of(event: &Event) -> Option<agent_promotion::policy::ChangeClass> {
     event
         .data
-        .get("class")
+        .get("scope")
+        .or_else(|| event.data.get("class"))
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
 }
@@ -1263,26 +1380,41 @@ mod tests {
     #[test]
     fn a_demotion_takes_back_what_approvals_earned() {
         use agent_promotion::policy::ChangeClass;
-        let approved = |class: &str| event("approved", serde_json::json!({ "class": class }));
-        let standing = replay_standing(&[
-            approved("lineage_internal"),
-            approved("lineage_internal"),
-            approved("lineage_internal"),
-        ]);
+        // The event shape C9 defines and this service appends: the class is
+        // `scope`, and the decider is `human:<id>` or `optimizer:<id>`.
+        let approved = |actor: &str| {
+            event(
+                "approved",
+                serde_json::json!({ "scope": "lineage_internal", "actor": actor }),
+            )
+        };
+        // Long after the window, so the promotions have survived it.
+        let now = agent_promotion::approval::DEMOTION_WINDOW_MS * 2;
+        let standing = replay_standing(
+            &[
+                approved("human:ada"),
+                approved("human:ada"),
+                approved("human:bob"),
+            ],
+            now,
+        );
         assert_eq!(
             standing.clean_promotions.get(&ChangeClass::LineageInternal),
             Some(&3)
         );
         assert!(standing.revoked.is_empty());
 
-        let standing = replay_standing(&[
-            approved("lineage_internal"),
-            approved("lineage_internal"),
-            event(
-                "demoted",
-                serde_json::json!({ "class": "lineage_internal" }),
-            ),
-        ]);
+        let standing = replay_standing(
+            &[
+                approved("human:ada"),
+                approved("human:ada"),
+                event(
+                    "demoted",
+                    serde_json::json!({ "class": "lineage_internal" }),
+                ),
+            ],
+            now,
+        );
         assert!(
             !standing
                 .clean_promotions
@@ -1295,13 +1427,132 @@ mod tests {
         );
     }
 
+    /// The three ways this fold used to claim more than the log supports. Each one
+    /// of them is a machine qualifying itself to approve its own output, which is
+    /// the one thing the standing exists to prevent.
+    #[test]
+    fn the_standing_counts_only_a_humans_approval_that_has_survived_its_window() {
+        use agent_promotion::policy::ChangeClass;
+        let now = agent_promotion::approval::DEMOTION_WINDOW_MS * 2;
+        let decided = |actor: &str| {
+            event(
+                "approved",
+                serde_json::json!({ "scope": "lineage_internal", "actor": actor }),
+            )
+        };
+
+        // 1. The Optimizer's own approvals do not qualify the Optimizer. C9 says
+        //    "consecutive *human-approved* promotions"; counting its own would make
+        //    twenty self-approvals a qualification.
+        let standing = replay_standing(
+            &[
+                decided("optimizer:o-1"),
+                decided("optimizer:o-1"),
+                decided("optimizer:o-1"),
+            ],
+            now,
+        );
+        assert!(
+            standing.clean_promotions.is_empty(),
+            "an Optimizer approval cannot be part of what lets the Optimizer approve"
+        );
+
+        // 2. A promotion counts once it has survived the demotion window, not the
+        //    moment it is approved. Otherwise a deployment qualifies a class in an
+        //    afternoon.
+        let fresh = event(
+            "approved",
+            serde_json::json!({ "scope": "lineage_internal", "actor": "human:ada" }),
+        );
+        let standing = replay_standing(std::slice::from_ref(&fresh), fresh.ts + 1);
+        assert!(
+            standing.clean_promotions.is_empty(),
+            "nothing has survived anything one millisecond after it was approved"
+        );
+        let standing = replay_standing(
+            std::slice::from_ref(&fresh),
+            fresh.ts + agent_promotion::approval::DEMOTION_WINDOW_MS,
+        );
+        assert_eq!(
+            standing.clean_promotions.get(&ChangeClass::LineageInternal),
+            Some(&1),
+            "and counts once it has"
+        );
+
+        // 3. The class is the decision's `scope`. `Decided` has no `class` field, so
+        //    reading one meant no approval this service appended was ever counted —
+        //    which is what hid the other two.
+        let standing = replay_standing(
+            &[event(
+                "approved",
+                serde_json::json!({
+                    "proposal": HashId::from_sha256([1; 32]),
+                    "actor": "human:ada",
+                    "reason": "looks right",
+                    "scope": "lineage_internal",
+                    "policy_hash": HashId::from_sha256([8; 32]),
+                }),
+            )],
+            now,
+        );
+        assert_eq!(
+            standing.clean_promotions.get(&ChangeClass::LineageInternal),
+            Some(&1),
+            "the event the service actually appends is the one that must be counted"
+        );
+    }
+
     /// An empty log earns nothing, so every class needs a human. That is the right
     /// direction to be wrong in.
     #[test]
     fn an_empty_log_earns_no_standing() {
-        let standing = replay_standing(&[]);
+        let standing = replay_standing(&[], 0);
         assert!(standing.clean_promotions.is_empty());
         assert!(standing.revoked.is_empty());
+    }
+
+    /// The policy in force is the one the log names, newest naming wins. A policy
+    /// change is a new hash appearing in the log, never an edit.
+    #[test]
+    fn the_gate_policy_in_force_is_folded_from_the_log() {
+        let first = HashId::from_sha256([11; 32]);
+        let second = HashId::from_sha256([12; 32]);
+        assert_eq!(
+            fold_policy_ref(&[]),
+            None,
+            "a shard that has judged nothing names no policy, and the caller falls back \
+             to its configuration"
+        );
+        assert_eq!(
+            fold_policy_ref(&[
+                event(
+                    "promotion_proposed",
+                    serde_json::json!({ "gate_policy": first }),
+                ),
+                event("committed", serde_json::json!({})),
+            ]),
+            Some(first.clone()),
+            "C6 names the policy it proposed under"
+        );
+        assert_eq!(
+            fold_policy_ref(&[
+                event(
+                    "promotion_proposed",
+                    serde_json::json!({ "gate_policy": first }),
+                ),
+                event("gate_result", serde_json::json!({ "policy": second })),
+            ]),
+            Some(second.clone()),
+            "and a later judgement under a new policy supersedes it"
+        );
+        assert_eq!(
+            fold_policy_ref(&[event(
+                "approved",
+                serde_json::json!({ "policy_hash": second }),
+            )]),
+            Some(second),
+            "a decision binds to a policy hash too"
+        );
     }
 
     /// The fold continues across pages: the log is read in pages, and a standing
@@ -1309,18 +1560,19 @@ mod tests {
     #[test]
     fn the_standing_fold_continues_across_pages() {
         use agent_promotion::policy::ChangeClass;
+        let now = agent_promotion::approval::DEMOTION_WINDOW_MS * 2;
         let page = |n: usize| {
             (0..n)
                 .map(|_| {
                     event(
                         "approved",
-                        serde_json::json!({ "class": "lineage_internal" }),
+                        serde_json::json!({ "scope": "lineage_internal", "actor": "human:ada" }),
                     )
                 })
                 .collect::<Vec<_>>()
         };
-        let standing = fold_standing(OptimizerStanding::default(), &page(2));
-        let standing = fold_standing(standing, &page(3));
+        let standing = fold_standing(OptimizerStanding::default(), &page(2), now);
+        let standing = fold_standing(standing, &page(3), now);
         assert_eq!(
             standing.clean_promotions.get(&ChangeClass::LineageInternal),
             Some(&5)

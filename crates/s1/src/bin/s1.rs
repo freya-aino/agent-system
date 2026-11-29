@@ -32,7 +32,7 @@ use agent_s1::auth::Role;
 use agent_s1::config::Config;
 use agent_s1::config::SearchConfig;
 use agent_s1::loops::Loops;
-use agent_s1::plugins::{PromotionGate, Selection};
+use agent_s1::plugins::Selection;
 use agent_s1::service::Service;
 use agent_s1::shards::{Coordinator, DEFAULT_TTL_MS, MemoryLeases, WriterLoop};
 use agent_s1::storelog::StoreLog;
@@ -185,10 +185,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // on its own, but the projections are counts: reading only the first page would
     // under-count every one of them, and reading only the last would miss the
     // history. Paging is what makes the projection a fold over the whole log.
-    {
+    let policy_named_by_the_log = {
         let log = StoreLog::new(Arc::clone(&store));
         let mut from = 0u64;
         let mut total = 0usize;
+        let mut policy_ref = None;
         loop {
             let page = match log.read(&shard, from, agent_s1::storelog::READ_PAGE).await {
                 Ok(page) => page,
@@ -213,14 +214,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 service.optimizer_standing = agent_s1::loops::fold_standing(
                     std::mem::take(&mut service.optimizer_standing),
                     &page,
+                    now_ms(),
                 );
+            }
+            // And which gate policy the shard has been judging under. The hash is
+            // the log's; the bytes come out of the store below.
+            if let Some(named) = agent_s1::loops::fold_policy_ref(&page) {
+                policy_ref = Some(named);
             }
             if page.len() < agent_s1::storelog::READ_PAGE {
                 break;
             }
         }
         eprintln!("s1: replayed {total} event(s) of {shard} from the log");
-    }
+        policy_ref
+    };
 
     // The search loop, if this node runs one. Built before the tick so a
     // misconfigured population fails the start rather than failing quietly on the
@@ -257,6 +265,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
     };
+
+    // The gate policy promotions are judged under. **The hash is the log's and the
+    // bytes are the store's**: the fold above reports which policy this shard has
+    // been judging under, and only when it has judged nothing does the `[search]`
+    // section's hash stand in — which C6 then copies into the first proposal, so
+    // from that point the log is the authority and the config is only a bootstrap.
+    //
+    // One policy for the whole service, because the loops gate a candidate and the
+    // handler approves it: two policies would make `GET /promotions` report a
+    // judgement the approval path refuses to honour, which is what `explain`'s
+    // "gated under policy X, in force is Y" line is for.
+    let mut search = search;
+    {
+        let bootstrap = search_config.as_ref().map(|c| c.gate_policy.clone());
+        if let Some(hash) = policy_named_by_the_log.clone().or(bootstrap) {
+            match load_policy(&store, &hash).await {
+                Ok(policy) => {
+                    eprintln!(
+                        "s1: gate policy {} v{} in force ({})",
+                        policy.id,
+                        policy.version,
+                        if policy_named_by_the_log.is_some() {
+                            "named by the log"
+                        } else {
+                            "named by the configuration, until the log names one"
+                        }
+                    );
+                    if let Some(loops) = search.as_mut() {
+                        loops.set_gate_policy(policy.clone());
+                    }
+                    service.lock().await.gate_policy = policy;
+                }
+                Err(error) => {
+                    // Not fatal, and not silent: C9's default stands, which is a
+                    // *different* policy with a different hash — so a proposal
+                    // naming this one is refused rather than judged under
+                    // thresholds nobody wrote down. An operator sees why.
+                    eprintln!(
+                        "s1: the gate policy {hash} could not be loaded, so nothing can be \
+                         promoted under it: {error}"
+                    );
+                    eprintln!(
+                        "s1: put the policy object in the store under that hash, or correct \
+                         [search].gate_policy"
+                    );
+                }
+            }
+        }
+    }
 
     // Results travel from the workers to the writer over a channel, because only the
     // lease holder appends. A remote worker would POST them instead; the seam is the
@@ -448,41 +505,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 ),
                                             }
                                             // Candidates the generation proposed:
-                                            // queued, judged, and their results
+                                            // queued, judged, and their verdicts
                                             // recorded. Until this join existed the
                                             // `promotion_proposed` events were
                                             // appended and nothing ever queued one,
                                             // so `GET /promotions` was always empty.
-                                            let proposals = loops.proposals(&produced.events, now);
-                                            for (proposal, provenance) in proposals {
-                                                let id = proposal.id.as_str().to_owned();
-                                                let candidate = proposal.candidate.clone();
-                                                service.promotions.enqueue(proposal, provenance);
-                                                // The gates are a read, so they run
-                                                // here and their verdict is recorded
-                                                // against the proposal rather than
-                                                // decided on.
-                                                match loops.promotion_gate(&candidate) {
-                                                    Ok(verdict) => {
-                                                        for result in loops.take_gate_results() {
-                                                            let _ = service
-                                                                .promotions
-                                                                .record_gate(&id, result, false);
-                                                        }
-                                                        eprintln!(
-                                                            "s1: proposed {candidate}: \
-                                                             gates {verdict:?}"
-                                                        );
-                                                    }
-                                                    Err(error) => eprintln!(
-                                                        "s1: {candidate} could not be \
-                                                         gated: {error}"
-                                                    ),
-                                                }
-                                            }
+                                            //
+                                            // The `gate_result` events it returns go
+                                            // in the outbox with the generation's
+                                            // own, so the judgement is in the log
+                                            // and not only in this process's memory.
+                                            let judged = agent_s1::promote::queue_proposals(
+                                                &mut service.promotions,
+                                                loops,
+                                                &produced.events,
+                                                now,
+                                            );
                                             // Into the outbox, so they are appended
                                             // by the one path that appends.
                                             service.extend_outbox(produced.events);
+                                            service.extend_outbox(judged);
                                         }
                                         Err(error) => {
                                             // The events are dropped with the
@@ -911,6 +953,23 @@ async fn price_table_of(
     // The identity is the address, as for every other object.
     table.id = config.price_table.clone();
     Ok(table)
+}
+
+/// The gate policy at one hash, out of the store.
+///
+/// Read the same way the price table is: the object's bytes, parsed under their
+/// domain tag, with the identity taken from the address. The digest is verified
+/// against that address in [`agent_s1::promote::policy_of`], because a policy whose
+/// content does not match the hash every gate result names would break the one
+/// chain that makes "the thresholds were not lowered" checkable.
+async fn load_policy(
+    store: &Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    hash: &agent_contracts::types::HashId,
+) -> Result<agent_promotion::policy::GatePolicy, Box<dyn std::error::Error>> {
+    let bytes = store
+        .get(agent_contracts::store::Zone::Inbound, hash)
+        .await?;
+    Ok(agent_s1::promote::policy_of(hash, &bytes)?)
 }
 
 /// Put the objects a generation minted, before the events that name them.

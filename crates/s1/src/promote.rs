@@ -302,6 +302,149 @@ fn static_worst_case(unit: &Unit) -> Budget {
     }
 }
 
+/// Put a generation's proposals on the queue, judge them, and record the verdicts.
+///
+/// **The whole promotion loop, in one place that a test can drive.** This used to be
+/// forty lines inside the binary's tick, which is the one part of the service no
+/// test can reach — so `Promotions::enqueue` and `record_gate` had callers that
+/// nothing exercised, and `GET /promotions` was empty in every test as well as in
+/// the running service.
+///
+/// The order is the content:
+///
+/// 1. **C6 proposed, so C9 gets a proposal.** The `promotion_proposed` events the
+///    step produced are translated ([`crate::loops::Loops::proposals`]) and queued
+///    by their own id, so the same proposal twice is one entry with one history.
+/// 2. **The gates judge it.** A read, so it runs here rather than as a job
+///    (`plugins::placement`), and its results are *recorded against the proposal*
+///    rather than decided on — nothing is promoted by a gate.
+/// 3. **The verdict goes in the log.** A `gate_result` event per gate, which is what
+///    makes the judgement durable, names the policy it was judged under, and lets a
+///    restarted service fold the policy in force back out of the log
+///    ([`crate::loops::fold_policy_ref`]). Returned as drafts rather than appended:
+///    only the lease holder appends, and this is not it.
+///
+/// The verdict itself is **inconclusive** for a fresh candidate, and that is the
+/// answer: nothing has served it, so the live gates have not finished judging it.
+/// An operator sees an entry with its gates and what it is blocked by, which is
+/// what "the gates run" is supposed to produce — not an empty queue.
+pub fn queue_proposals(
+    promotions: &mut crate::promotions::Promotions,
+    loops: &mut crate::loops::Loops,
+    events: &[agent_obs::sink::Draft],
+    now: agent_contracts::types::Timestamp,
+) -> Vec<agent_obs::sink::Draft> {
+    use crate::plugins::PromotionGate;
+
+    let mut drafts = vec![];
+    for (proposal, provenance) in loops.proposals(events, now) {
+        let id = proposal.id.as_str().to_owned();
+        let candidate = proposal.candidate.clone();
+        promotions.enqueue(proposal, provenance);
+        match loops.promotion_gate(&candidate) {
+            Ok(verdict) => {
+                for result in loops.take_gate_results() {
+                    drafts.push(gate_result_draft(&candidate, &result));
+                    // A result for a proposal the queue does not hold is a bug
+                    // here, not a condition: it was enqueued three lines ago.
+                    if let Err(error) = promotions.record_gate(&id, result, false) {
+                        eprintln!("s1: a gate result for {id} could not be recorded: {error}");
+                    }
+                }
+                eprintln!("s1: proposed {candidate}: gates {verdict:?}");
+            }
+            // The proposal stays on the queue with no results, which `explain`
+            // reports as blocked on the gates that have not run. Dropping it
+            // instead would lose the fact that a candidate was proposed at all.
+            Err(error) => eprintln!("s1: {candidate} could not be gated: {error}"),
+        }
+    }
+    drafts
+}
+
+/// One gate's judgement, as the event C9 defines it.
+///
+/// `evidence` is carried in the draft's own `evidence` as well as in the payload,
+/// because that is the field C4 indexes: "why was this gated this way" has to be a
+/// read of the log rather than a search through event data.
+fn gate_result_draft(candidate: &HashId, result: &GateResult) -> agent_obs::sink::Draft {
+    agent_obs::sink::Draft {
+        kind: "gate_result",
+        subject: candidate.clone(),
+        data: serde_json::to_value(result).unwrap_or(serde_json::Value::Null),
+        evidence: result.evidence.clone(),
+    }
+}
+
+/// The gate policy an object's bytes hold, verified against the hash it was read
+/// under.
+///
+/// **The policy is hashed, and the hash is the point.** "The thresholds were not
+/// lowered to let this through" is checkable only because a gate result names the
+/// policy it was judged under and that name is a digest. A service that read the
+/// policy out of its own config file would be asserting the thresholds rather than
+/// proving them, so the bytes come from the store and the digest is recomputed
+/// here: an object whose content does not hash to the id it was fetched by is
+/// refused, not used.
+///
+/// **A policy's identity is its content with `id` left out**, because `id` *is* the
+/// identity and a value cannot contain its own digest. So the bytes that live in the
+/// store are the `id`-less projection — [`policy_bytes`] is the only thing that
+/// produces them — and `id` is filled in from the address on the way back. Whatever
+/// `id` a file happened to carry says nothing and is overwritten rather than
+/// trusted.
+pub fn policy_of(hash: &HashId, bytes: &[u8]) -> Result<GatePolicy> {
+    let mut value = agent_core::canon::parse_object(agent_core::canon::DomainTag::Manifest, bytes)
+        .map_err(|d| S1Error::bad_request("gate_policy", d.message))?;
+    let Some(object) = value.as_object_mut() else {
+        return Err(S1Error::bad_request(
+            "gate_policy",
+            format!("the object at {hash} is not a policy"),
+        ));
+    };
+    object.insert("id".to_owned(), serde_json::json!(hash));
+    let mut policy: GatePolicy = serde_json::from_value(value)
+        .map_err(|e| S1Error::bad_request("gate_policy", format!("{hash} is not a policy: {e}")))?;
+    policy.id = hash.clone();
+    let recomputed = agent_promotion::policy::policy_ref(&policy)
+        .map_err(|e| S1Error::bad_request("gate_policy", e.to_string()))?;
+    if recomputed != *hash {
+        return Err(S1Error::bad_request(
+            "gate_policy",
+            format!(
+                "the object at {hash} hashes to {recomputed}, so it is not the policy that \
+                 address names"
+            ),
+        ));
+    }
+    policy
+        .validate()
+        .map_err(|e| S1Error::bad_request("gate_policy", e.to_string()))?;
+    Ok(policy)
+}
+
+/// The bytes a gate policy is stored as, and the hash it is stored under.
+///
+/// The counterpart of [`policy_of`], and the only correct producer: the store is
+/// content-addressed by `sha256(bytes)`, while a policy's identity is
+/// `policy_ref` — the digest of its content *without* `id`. Those two agree only
+/// for this one encoding, so anything that writes a policy writes it through here
+/// or writes an object no gate result can name.
+pub fn policy_bytes(policy: &GatePolicy) -> Result<(HashId, Vec<u8>)> {
+    let value = serde_json::to_value(policy).map_err(|e| S1Error::Internal {
+        component: "promote".to_owned(),
+        detail: e.to_string(),
+    })?;
+    let bytes = agent_core::canon::object_bytes(
+        agent_core::canon::DomainTag::Manifest,
+        &agent_core::canon::hashable_view_excluding(&value, &["id"]),
+    )
+    .map_err(|d| S1Error::bad_request("gate_policy", d.message))?;
+    let hash = agent_promotion::policy::policy_ref(policy)
+        .map_err(|e| S1Error::bad_request("gate_policy", e.to_string()))?;
+    Ok((hash, bytes))
+}
+
 /// Why a bundle cannot be built yet.
 ///
 /// `build_bundle` is not implemented, and the reason is not that the code is
@@ -543,5 +686,46 @@ mod tests {
     #[test]
     fn no_runs_is_no_observed_cost() {
         assert_eq!(observed_p99(&[], &BTreeMap::new()).runs, 0);
+    }
+
+    /// A policy object is read back as itself, and one whose content does not match
+    /// the address it was read under is refused.
+    ///
+    /// That check is the whole chain: a gate result names a policy *hash*, so
+    /// "the thresholds were not lowered to let this through" is only checkable while
+    /// the bytes at that hash are the bytes the digest was taken over.
+    #[test]
+    fn a_policy_is_read_back_under_its_own_hash_and_a_tampered_one_is_refused() {
+        let policy = GatePolicy::default();
+        let (hash, bytes) = policy_bytes(&policy).expect("the policy encodes");
+        assert_eq!(
+            hash, policy.id,
+            "a policy's own id is the address it is stored under, or no gate result \
+             could name it"
+        );
+        assert!(
+            agent_core::canon::verify(&hash, &bytes),
+            "and the store, which addresses by sha256(bytes), puts it there"
+        );
+
+        let loaded = policy_of(&hash, &bytes).expect("the policy loads");
+        assert_eq!(loaded.id, hash, "the identity is the address");
+        assert_eq!(loaded.margin, policy.margin);
+        assert_eq!(loaded.required, policy.required);
+
+        // The margin lowered after the fact: the same address, different content.
+        let mut tampered = policy.clone();
+        tampered.margin = 0.5;
+        let (_, bytes) = policy_bytes(&tampered).unwrap();
+        let err = policy_of(&hash, &bytes).expect_err("a lowered threshold is not that policy");
+        assert_eq!(err.status(), 400, "{err}");
+
+        // And a policy that is not a policy at all, rather than a panic.
+        let nonsense = agent_core::canon::object_bytes(
+            agent_core::canon::DomainTag::Manifest,
+            &serde_json::json!({"margin": 0.02}),
+        )
+        .unwrap();
+        assert!(policy_of(&hash, &nonsense).is_err());
     }
 }
