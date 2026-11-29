@@ -750,26 +750,29 @@ fn a_campaign_can_run_under_the_learned_policy() {
 
     let operators = vec!["prompt_edit".to_owned(), "model_swap".to_owned()];
     let policy = Policy::new(operators.clone(), 0.1).expect("a policy");
-    let learned = Learned::new(policy, Features::of(2, 2, true, 0.1));
-
-    // A campaign that names `rl` gets the learned chooser.
-    let mut method = agent_meta_optimizer::campaign::method_for(
-        &agent_contracts::campaign::MethodRef::Rl,
-        Some(learned),
-    )
-    .expect("rl with a policy is dispatchable");
+    let mut learned = Learned::new(policy, Features::of(2, 2, true, 0.1));
 
     let mut runner = Recording { mixes: vec![] };
     let campaign = campaign(10.0, 3, 2);
-    let outcome = run_campaign_with(
-        campaign,
-        agent_meta_optimizer::reward::Weights::default(),
-        &agent_contracts::types::HashId::from_sha256([5; 32]),
-        &agent_meta_optimizer::campaign::Plan::new(1),
-        &mut runner,
-        method.as_mut(),
-    )
-    .expect("the campaign runs");
+    let outcome = {
+        // A campaign that names `rl` gets the learned chooser, which **borrows**
+        // the policy: what the campaign learned is its product, and a method that
+        // owned the policy would drop it when the campaign ended.
+        let mut method = agent_meta_optimizer::campaign::method_for(
+            &agent_contracts::campaign::MethodRef::Rl,
+            Some(&mut learned),
+        )
+        .expect("rl with a policy is dispatchable");
+        run_campaign_with(
+            campaign,
+            agent_meta_optimizer::reward::Weights::default(),
+            &agent_contracts::types::HashId::from_sha256([5; 32]),
+            &agent_meta_optimizer::campaign::Plan::new(1),
+            &mut runner,
+            method.as_mut(),
+        )
+        .expect("the campaign runs")
+    };
 
     assert!(!runner.mixes.is_empty(), "at least one slice ran");
     let mix = runner.mixes[0]
@@ -787,6 +790,12 @@ fn a_campaign_can_run_under_the_learned_policy() {
         );
     }
     assert!(outcome.spent.runs > 0);
+    // And the slices the campaign ran are on the policy afterwards, which is what
+    // there is to checkpoint: a campaign whose learning stayed inside the method
+    // would have nothing to persist.
+    let (slices, wins) = learned.record();
+    assert!(slices > 0, "the policy heard about the slices it weighted");
+    assert_eq!(wins, slices, "this runner advances the front every slice");
 }
 
 /// A campaign naming `rl` without a trained policy is refused, rather than quietly

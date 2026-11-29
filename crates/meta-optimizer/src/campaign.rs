@@ -138,6 +138,19 @@ pub fn plan(campaign: &Campaign, plan: &Plan, suite: &HashId) -> Result<Vec<Slic
 
 /// A slice's seed, masked to 48 bits so it is exactly representable in the
 /// canonical encoding (hash.md) and can therefore be recorded.
+/// The seeds a campaign's slices run on: one per population, derived from the
+/// campaign's own id so the same campaign always slices the same way.
+///
+/// Public because pairing needs them. Two methods are compared on one campaign —
+/// the campaign is the experiment and the method is what spends its budget — so a
+/// result has to be able to say which seeds it ran on without having kept the
+/// slices it ran.
+pub fn slice_seeds(campaign: &Campaign) -> Vec<i64> {
+    (0..campaign.populations.len())
+        .map(|i| seed_for(&campaign.id, i as u64))
+        .collect()
+}
+
 fn seed_for(campaign: &HashId, index: u64) -> i64 {
     let derived = agent_core::rng::derive(index, campaign.as_str());
     (derived & 0x0000_FFFF_FFFF_FFFF) as i64
@@ -324,10 +337,14 @@ impl Method for Bandit {
 /// whose whole contribution is the weighting, which is why it is the one with a
 /// chooser — and it needs a trained `Policy`, so a campaign naming it without one
 /// is told so rather than silently running the bandit.
-pub fn method_for(
+/// The policy is **borrowed**, not consumed: a campaign's whole product is what its
+/// policy learned, and a method that owned it would drop that on the floor — which
+/// is the defect behind "the policy's logits are in memory, so a restart forgets
+/// what it learned". The caller keeps the policy and checkpoints it afterwards.
+pub fn method_for<'a>(
     method: &MethodRef,
-    learned: Option<crate::rl::Learned>,
-) -> Result<Box<dyn Method>, MetaError> {
+    learned: Option<&'a mut crate::rl::Learned>,
+) -> Result<Box<dyn Method + 'a>, MetaError> {
     match method {
         MethodRef::Rl => match learned {
             Some(learned) => Ok(Box::new(learned)),

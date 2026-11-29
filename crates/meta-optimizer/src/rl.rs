@@ -35,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use agent_contracts::types::HashId;
+use agent_core::canon::{self, DomainTag};
 use serde::{Deserialize, Serialize};
 
 use crate::error::MetaError;
@@ -347,6 +348,190 @@ fn binomial(n: usize, k: usize) -> f64 {
     result
 }
 
+/// The checkpoint format. A reader that does not know a version **refuses** the
+/// checkpoint rather than deserialising what it understands of it: a policy
+/// half-restored is a policy nobody trained.
+pub const CHECKPOINT_VERSION: u32 = 1;
+
+/// The largest integer C0's canonical encoder accepts (`hash.md`: anything above
+/// 2^53 needs decimal-string treatment the schema must declare). A checkpoint whose
+/// counters passed it could not be stored at all, so it is refused where it is
+/// built rather than at the put.
+const MAX_SAFE_COUNT: u64 = 1 << 53;
+
+/// A trained policy in durable form: the object a restart restores from.
+///
+/// **Why an object and not just an event.** The weights are content-addressed
+/// state, not a decision: the log says *which* checkpoint is current and the store
+/// holds its bytes, so two nodes naming one hash are naming one policy, and a
+/// checkpoint can be verified against its own id. Inlining a growing table in every
+/// event would also make the log carry the whole history of the weights rather than
+/// a reference to the current one.
+///
+/// The counters travel with the weights because they are part of the same claim:
+/// `slices`/`wins` are the sign test's input, and a policy restored without them
+/// would present an untested record as a measured one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub version: u32,
+    /// The operator version these weights are a claim about ([`OPERATOR_VERSION`]).
+    pub operator_version: String,
+    pub policy: Policy,
+    /// Slices run under this policy, and how many advanced the front.
+    pub slices: u64,
+    pub wins: u64,
+}
+
+impl Checkpoint {
+    /// The invariants `Policy::new` enforces at construction, re-checked on the way
+    /// in and out of the store.
+    ///
+    /// Serde does not run a constructor, so a deserialised policy has had **none**
+    /// of its invariants checked: a truncated logit row, a learning rate of zero or
+    /// a `NaN` weight would all load silently and then choose arms. A checkpoint
+    /// that fails this is refused, which is the same answer a campaign naming `rl`
+    /// with no policy at all gets — starting from zero under the name of a trained
+    /// policy would report results under a method that did not produce them.
+    pub fn validate(&self) -> Result<(), MetaError> {
+        if self.version != CHECKPOINT_VERSION {
+            return Err(MetaError::invalid(
+                "checkpoint.version",
+                format!(
+                    "this build restores version {CHECKPOINT_VERSION} and the checkpoint is \
+                     version {}",
+                    self.version
+                ),
+            ));
+        }
+        if self.operator_version != OPERATOR_VERSION {
+            return Err(MetaError::invalid(
+                "checkpoint.operator_version",
+                format!(
+                    "the weights are a claim about operators {} and this build has {}",
+                    self.operator_version, OPERATOR_VERSION
+                ),
+            ));
+        }
+        let arms = self.policy.operators.len();
+        if arms == 0 {
+            return Err(MetaError::invalid(
+                "checkpoint.policy.operators",
+                "a policy over no arms has nothing to choose",
+            ));
+        }
+        if !(self.policy.learning_rate > 0.0 && self.policy.learning_rate <= 1.0) {
+            return Err(MetaError::invalid(
+                "checkpoint.policy.learning_rate",
+                "a rate outside (0, 1] either never learns or diverges",
+            ));
+        }
+        if !(self.policy.clip > 0.0 && self.policy.clip.is_finite()) {
+            return Err(MetaError::invalid(
+                "checkpoint.policy.clip",
+                "a clip that is not positive and finite admits an unbounded weight",
+            ));
+        }
+        for (state, logits) in &self.policy.logits {
+            if logits.len() != arms {
+                return Err(MetaError::invalid(
+                    "checkpoint.policy.logits",
+                    format!(
+                        "state {state} has {} logit(s) for {arms} arm(s): the row and the arm \
+                         set must be one claim",
+                        logits.len()
+                    ),
+                ));
+            }
+            if logits.iter().any(|l| !l.is_finite()) {
+                return Err(MetaError::invalid(
+                    "checkpoint.policy.logits",
+                    format!("state {state} carries a logit that is not a finite number"),
+                ));
+            }
+        }
+        for (state, (sum, count)) in &self.policy.baseline {
+            if !sum.is_finite() {
+                return Err(MetaError::invalid(
+                    "checkpoint.policy.baseline",
+                    format!("state {state} carries a baseline that is not a finite number"),
+                ));
+            }
+            if *count > MAX_SAFE_COUNT {
+                return Err(MetaError::invalid(
+                    "checkpoint.policy.baseline",
+                    format!("state {state} has a sample count C0 cannot encode"),
+                ));
+            }
+        }
+        if self.policy.wins > self.policy.campaigns {
+            return Err(MetaError::invalid(
+                "checkpoint.policy.wins",
+                "more campaigns won than run is not a record the sign test can read",
+            ));
+        }
+        if self.wins > self.slices {
+            return Err(MetaError::invalid(
+                "checkpoint.wins",
+                "more slices advanced the front than were run",
+            ));
+        }
+        if self.slices > MAX_SAFE_COUNT || self.policy.campaigns as u64 > MAX_SAFE_COUNT {
+            return Err(MetaError::invalid(
+                "checkpoint",
+                "a counter C0 cannot encode, so these bytes could not be stored",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The bytes a store holds this checkpoint under.
+    ///
+    /// `canon::object_bytes` and nothing else: the stored bytes carry the
+    /// domain-tag prefix, because the prefix is part of what the id hashes, so they
+    /// are **not** parseable JSON and a writer that serialised the struct itself
+    /// would land it under a hash no reader looks it up by.
+    pub fn object_bytes(&self) -> Result<Vec<u8>, MetaError> {
+        let value = serde_json::to_value(self).map_err(|e| {
+            MetaError::invalid(
+                "checkpoint",
+                format!("a policy that will not serialise: {e}"),
+            )
+        })?;
+        canon::object_bytes(DomainTag::Policy, &value)
+            .map_err(|d| MetaError::invalid("checkpoint", d.message))
+    }
+
+    /// The id those bytes are addressed by: `sha256(object_bytes)`, which for this
+    /// tag is C0's own hash of the value.
+    pub fn id(&self) -> Result<HashId, MetaError> {
+        let value = serde_json::to_value(self).map_err(|e| {
+            MetaError::invalid(
+                "checkpoint",
+                format!("a policy that will not serialise: {e}"),
+            )
+        })?;
+        canon::hash(DomainTag::Policy, &value)
+            .map_err(|d| MetaError::invalid("checkpoint", d.message))
+    }
+
+    /// Read a checkpoint back out of its stored bytes.
+    ///
+    /// Validated here, so a corrupt object is a refusal at the one place that reads
+    /// one rather than a policy that chooses arms from nonsense.
+    pub fn from_object_bytes(bytes: &[u8]) -> Result<Checkpoint, MetaError> {
+        let value = canon::parse_object(DomainTag::Policy, bytes)
+            .map_err(|d| MetaError::invalid("checkpoint", d.message))?;
+        let checkpoint: Checkpoint = serde_json::from_value(value).map_err(|e| {
+            MetaError::invalid(
+                "checkpoint",
+                format!("these bytes are not a policy checkpoint: {e}"),
+            )
+        })?;
+        checkpoint.validate()?;
+        Ok(checkpoint)
+    }
+}
+
 /// The operator version a policy's weights are a claim about.
 ///
 /// C6's operators are `1.0.0`; a weight is a statement about a specific operator,
@@ -364,6 +549,7 @@ pub const OPERATOR_VERSION: &str = "1.0.0";
 /// reward can chase each other, so a deployment turns this on when it has enough
 /// history for the policy to beat the bandit's own counts — and
 /// [`Policy::adopted`] is what says so, measured rather than assumed.
+#[derive(Debug)]
 pub struct Learned {
     policy: Policy,
     features: Features,
@@ -393,6 +579,45 @@ impl Learned {
     /// Whether the policy has earned the right to replace the bandit.
     pub fn adopted(&self) -> bool {
         self.policy.adopted()
+    }
+
+    /// Slices run under this policy, and how many advanced the front.
+    pub fn record(&self) -> (u64, u64) {
+        (self.slices, self.wins)
+    }
+
+    /// This policy in durable form, for the writer to store.
+    ///
+    /// Produced, not written: the policy lives behind a sync seam and the store is
+    /// async, and only the lease holder may append the event that names a
+    /// checkpoint.
+    pub fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            version: CHECKPOINT_VERSION,
+            operator_version: OPERATOR_VERSION.to_owned(),
+            policy: self.policy.clone(),
+            slices: self.slices,
+            wins: self.wins,
+        }
+    }
+
+    /// Restore a policy from a checkpoint the log named.
+    ///
+    /// The features are *not* in the checkpoint: they are the state the policy is
+    /// being consulted about now, which is a property of the population at this
+    /// moment rather than of what was learned. The weights are what persists.
+    pub fn restore(checkpoint: Checkpoint, features: Features) -> Result<Learned, MetaError> {
+        checkpoint.validate()?;
+        Ok(Learned {
+            policy: checkpoint.policy,
+            features,
+            // Which arm the *last* slice used is not restored: a propensity from
+            // before the restart is attributed to a slice this process did not run,
+            // and the policy's own current choice is the honest default.
+            last: None,
+            slices: checkpoint.slices,
+            wins: checkpoint.wins,
+        })
     }
 }
 
@@ -455,6 +680,25 @@ impl crate::campaign::Method for Learned {
     }
 }
 
+/// A borrowed policy is a method too.
+///
+/// The campaign runner takes `&mut dyn Method`, and the caller has to keep the
+/// policy after the campaign: what a campaign *learned* is the whole reason it ran,
+/// and a method consumed by value would drop it. So the method a campaign
+/// dispatches on may borrow one.
+impl crate::campaign::Method for &mut Learned {
+    fn operators(
+        &mut self,
+        campaign: &agent_contracts::campaign::Campaign,
+    ) -> Option<Vec<agent_contracts::campaign::OperatorWeight>> {
+        (**self).operators(campaign)
+    }
+
+    fn observed(&mut self, outcome: &crate::campaign::SliceOutcome) {
+        (**self).observed(outcome)
+    }
+}
+
 /// Which chooser a campaign is using. The policy is **off by default**, and the
 /// value says which one made a decision so an event can record it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -471,6 +715,7 @@ pub enum Chooser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::campaign::Method;
 
     fn policy() -> Policy {
         Policy::new(
@@ -679,6 +924,180 @@ mod tests {
         assert!(Policy::new(vec!["a".into()], 0.0).is_err());
         assert!(Policy::new(vec!["a".into()], 1.5).is_err());
         assert!(Policy::new(vec!["a".into()], 1.0).is_ok());
+    }
+
+    /// A policy that learned something, written out and read back, is the same
+    /// policy. The restart proof's lower half: the bytes carry the preference.
+    #[test]
+    fn a_checkpoint_round_trips_through_the_bytes_a_store_holds() {
+        let mut learned = Learned::new(policy(), features());
+        for _ in 0..12 {
+            learned
+                .policy
+                .update(&sample("remove_node", 1.0, 1.0 / 3.0));
+            learned
+                .policy
+                .update(&sample("prompt_edit", -1.0, 1.0 / 3.0));
+        }
+        learned.slices = 7;
+        learned.wins = 5;
+        let trained = learned.policy.probabilities(&features());
+        assert!(
+            trained[1] > trained[0],
+            "the policy has to have learned something for this to be a test"
+        );
+
+        let checkpoint = learned.checkpoint();
+        let bytes = checkpoint.object_bytes().expect("the stored bytes");
+        // Not JSON: the domain-tag prefix is part of what the id hashes.
+        assert!(bytes.starts_with(b"policy:"));
+        assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+        // And the bytes are addressed by their own hash, which is what
+        // `put_verified` checks.
+        assert!(agent_core::canon::verify(
+            &checkpoint.id().expect("the id"),
+            &bytes
+        ));
+
+        let back = Checkpoint::from_object_bytes(&bytes).expect("the checkpoint");
+        assert_eq!(back, checkpoint);
+        let restored = Learned::restore(back, features()).expect("the policy");
+        assert_eq!(restored.policy.probabilities(&features()), trained);
+        assert_eq!(restored.record(), (7, 5));
+    }
+
+    /// The property C0 pins for every derived seed, pinned for the checkpoint: what
+    /// is stored has to be canonically encodable, or it cannot be stored at all.
+    #[test]
+    fn every_number_a_checkpoint_carries_canonically_encodes() {
+        let mut learned = Learned::new(policy(), features());
+        // Several states, a long run, and rewards whose means are not round.
+        for n in 0..200u32 {
+            let f = Features::of(
+                n as usize % 12,
+                n as usize % 7,
+                n % 3 == 0,
+                0.1 * (n % 9) as f64,
+            );
+            learned.policy.update(&Sample {
+                features: f,
+                operator: "llm_proposed".to_owned(),
+                reward: 1.0 / (n as f64 + 3.0),
+                propensity: 1.0 / 3.0,
+                child: None,
+            });
+            learned.observed(&crate::campaign::SliceOutcome {
+                best: None,
+                value: 0.0,
+                spent: agent_contracts::types::Budget::default(),
+                pareto_advance: n % 2 == 0,
+                generations: 1,
+            });
+        }
+        assert!(learned.policy.visited() > 1);
+        let checkpoint = learned.checkpoint();
+        checkpoint.validate().expect("a checkpoint that validates");
+        let bytes = checkpoint
+            .object_bytes()
+            .expect("every number a trained policy carries encodes");
+        assert_eq!(
+            Checkpoint::from_object_bytes(&bytes).expect("round trip"),
+            checkpoint
+        );
+    }
+
+    /// Serde runs no constructor, so a deserialised policy has had none of
+    /// `Policy::new`'s invariants checked. A corrupt checkpoint is refused rather
+    /// than loaded and consulted.
+    #[test]
+    fn a_corrupt_checkpoint_is_refused_rather_than_half_restored() {
+        let good = Learned::new(policy(), features()).checkpoint();
+        good.validate().expect("the untouched one validates");
+
+        let mut wrong_version = good.clone();
+        wrong_version.version = CHECKPOINT_VERSION + 1;
+        assert!(wrong_version.validate().is_err());
+
+        let mut wrong_operators = good.clone();
+        wrong_operators.operator_version = "0.9.0".to_owned();
+        assert!(
+            wrong_operators.validate().is_err(),
+            "weights about one operator set are not weights about another"
+        );
+
+        let mut no_arms = good.clone();
+        no_arms.policy.operators.clear();
+        assert!(no_arms.validate().is_err());
+
+        let mut short_row = good.clone();
+        short_row
+            .policy
+            .logits
+            .insert(key(&features()), vec![0.1, 0.2]);
+        assert!(
+            short_row.validate().is_err(),
+            "a row with fewer logits than arms would index past the arm set"
+        );
+
+        let mut not_a_number = good.clone();
+        not_a_number
+            .policy
+            .logits
+            .insert(key(&features()), vec![f64::NAN, 0.0, 0.0]);
+        assert!(not_a_number.validate().is_err());
+
+        let mut dead_rate = good.clone();
+        dead_rate.policy.learning_rate = 0.0;
+        assert!(dead_rate.validate().is_err());
+
+        let mut impossible_record = good.clone();
+        impossible_record.policy.campaigns = 2;
+        impossible_record.policy.wins = 3;
+        assert!(
+            impossible_record.validate().is_err(),
+            "an adoption record that cannot have happened would pass the sign test"
+        );
+
+        let mut unencodable = good.clone();
+        unencodable.slices = (1 << 53) + 1;
+        unencodable.wins = 0;
+        assert!(
+            unencodable.validate().is_err(),
+            "C0 refuses an integer above 2^53, so these bytes could never be stored"
+        );
+
+        // And restoring refuses for the same reason as loading.
+        assert!(Learned::restore(no_arms, features()).is_err());
+        // Bytes that are not a checkpoint at all, and bytes under another tag.
+        assert!(Checkpoint::from_object_bytes(b"policy:{\"version\":1}").is_err());
+        assert!(Checkpoint::from_object_bytes(b"unit:{}").is_err());
+        assert!(Checkpoint::from_object_bytes(b"").is_err());
+    }
+
+    /// The refusal the campaign seam makes, restated from the policy's side: a
+    /// campaign naming `rl` with no trained policy gets an error, and with one gets
+    /// the policy — which it may keep, because the learning is the product.
+    #[test]
+    fn a_campaign_naming_rl_needs_a_policy_and_keeps_what_it_learns() {
+        use agent_contracts::campaign::MethodRef;
+        assert!(crate::campaign::method_for(&MethodRef::Rl, None).is_err());
+        let mut learned = Learned::new(policy(), features());
+        {
+            let mut method =
+                crate::campaign::method_for(&MethodRef::Rl, Some(&mut learned)).expect("the rl");
+            method.observed(&crate::campaign::SliceOutcome {
+                best: None,
+                value: 1.0,
+                spent: agent_contracts::types::Budget::default(),
+                pareto_advance: true,
+                generations: 1,
+            });
+        }
+        assert_eq!(
+            learned.record(),
+            (1, 1),
+            "the method borrowed the policy, so the slice it saw is still recorded here"
+        );
     }
 
     #[test]
