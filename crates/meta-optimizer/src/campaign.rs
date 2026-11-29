@@ -138,6 +138,19 @@ pub fn plan(campaign: &Campaign, plan: &Plan, suite: &HashId) -> Result<Vec<Slic
 
 /// A slice's seed, masked to 48 bits so it is exactly representable in the
 /// canonical encoding (hash.md) and can therefore be recorded.
+/// The seeds a campaign's slices run on: one per population, derived from the
+/// campaign's own id so the same campaign always slices the same way.
+///
+/// Public because pairing needs them. Two methods are compared on one campaign —
+/// the campaign is the experiment and the method is what spends its budget — so a
+/// result has to be able to say which seeds it ran on without having kept the
+/// slices it ran.
+pub fn slice_seeds(campaign: &Campaign) -> Vec<i64> {
+    (0..campaign.populations.len())
+        .map(|i| seed_for(&campaign.id, i as u64))
+        .collect()
+}
+
 fn seed_for(campaign: &HashId, index: u64) -> i64 {
     let derived = agent_core::rng::derive(index, campaign.as_str());
     (derived & 0x0000_FFFF_FFFF_FFFF) as i64

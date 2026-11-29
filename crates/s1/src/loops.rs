@@ -102,6 +102,10 @@ pub struct Loops {
     /// What the policy learned in the last campaign step, for the caller to store
     /// **before** the event that names it.
     checkpoint: Option<agent_meta_optimizer::rl::Checkpoint>,
+    /// The last campaign's result as the campaign measured it, for C7's baseline
+    /// harness. Reported rather than compared here: an adoption is a claim over
+    /// five campaigns, and one loop holds one.
+    method_result: Option<agent_meta_optimizer::baseline::MethodResult>,
     /// Archive cell to router region, when a region map has been fitted.
     ///
     /// Empty means no priors: the two spaces are different and the mapping is not
@@ -198,6 +202,7 @@ impl Loops {
             campaign_events: vec![],
             policy: None,
             checkpoint: None,
+            method_result: None,
             regions: BTreeMap::new(),
             archive: None,
             // The defaults C9 names until the policy the settings reference is
@@ -336,6 +341,15 @@ impl Loops {
     /// it would refuse to run the campaign it was told to run.
     pub fn take_checkpoint(&mut self) -> Option<agent_meta_optimizer::rl::Checkpoint> {
         self.checkpoint.take()
+    }
+
+    /// The last campaign step's result, as the campaign measured it.
+    ///
+    /// What `baseline::adopt` compares. Until this existed the harness was fed
+    /// hand-written literals, so the adoption rule was verified and had never been
+    /// run on a campaign that happened.
+    pub fn take_method_result(&mut self) -> Option<agent_meta_optimizer::baseline::MethodResult> {
+        self.method_result.take()
     }
 
     /// Give this population an archive.
@@ -824,6 +838,15 @@ impl crate::plugins::MetaOptimizer for Loops {
                 component: "campaign".to_owned(),
                 detail: e.to_string(),
             })?;
+        // What the campaign spent and found, in the form the baseline harness
+        // compares at equal budget.
+        self.method_result = Some(agent_meta_optimizer::baseline::result_of(
+            self.campaign
+                .as_ref()
+                .expect("the campaign was just restored"),
+            &outcome,
+            &self.env.evaluation.clone(),
+        ));
         // The campaign's own events, plus everything its slices produced: a reader
         // of the log sees both the decision and the work it caused.
         let mut events = std::mem::take(&mut self.campaign_events);

@@ -52,6 +52,45 @@ impl MethodResult {
     }
 }
 
+/// One campaign's result as the campaign itself measured it.
+///
+/// **The harness had no way to make one.** `adopt` is fed `MethodResult`s, and the
+/// only things that ever built one were literals in a test — so the adoption
+/// arithmetic was verified and the comparison had never been run on an outcome
+/// anything measured. This is the missing constructor: the spend is what the slices
+/// actually cost, the value is the best candidate's own reward, and the seeds are
+/// the campaign's own.
+///
+/// `evaluation` is the `Evaluation` the campaign's numbers were produced under; it
+/// is not in the campaign record, because what a campaign is evaluated by is the
+/// environment's and may not be overridden by the thing being measured.
+pub fn result_of(
+    campaign: &agent_contracts::campaign::Campaign,
+    outcome: &crate::campaign::Outcome,
+    evaluation: &HashId,
+) -> MethodResult {
+    MethodResult {
+        method: campaign.method.clone(),
+        // The *campaign* is the experiment and the method is what spent its budget,
+        // which is why two paired results share this id and differ in `method`: a
+        // pairing is on seeds, datasets and budget, and all three are the
+        // campaign's.
+        campaign: campaign.id.clone(),
+        spent: outcome.spent,
+        price_table: campaign.price_table.clone(),
+        evaluation: evaluation.clone(),
+        best: outcome.best.as_ref().map(|(unit, _)| unit.clone()),
+        // The best candidate's value, or the stop decision's where the campaign
+        // found nothing — which is a real outcome and ranks below anything that did.
+        value: outcome
+            .best
+            .as_ref()
+            .map_or(outcome.decision.value, |(_, value)| *value),
+        seeds: crate::campaign::slice_seeds(campaign),
+        datasets: campaign.datasets.clone(),
+    }
+}
+
 /// How much two spends may differ and still count as equal: 1%, because a budget is
 /// spent in whole runs and landing on the same cost to the cent is not achievable.
 pub const COST_TOLERANCE: f64 = 0.01;
