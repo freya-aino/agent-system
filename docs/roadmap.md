@@ -447,11 +447,26 @@ that followed it would refuse the campaign it was told to run. Only a campaign t
 actually ran under the policy checkpoints it, so an MCMC campaign writes no object
 and no event saying nothing new.
 
-**Still open:** nothing in `agent-s1`'s own tick drives a campaign yet. There is no
-`[campaign]` section and `Loops::with_campaign` still has no caller outside the
-tests, so the checkpoint is written by whatever calls `meta_optimizer_step` — today
-that is `crates/s1/tests/rl_restart.rs`, over a real store, a real log and the real
-writer, and not the binary. A campaign needs a method, a budget and a stop policy
+**Still open: `rl` is not reachable from a binary**, and the reason is one missing
+call rather than a missing feature. `[search.campaign]` now drives a campaign from
+the tick, and `agent-s1 --config` with `method = "rl"` **refuses to start**, naming
+why: `a campaign naming 'rl' needs a trained policy`. That refusal is honest and it
+is also unconditional, because `rl::restore` and `Loops::with_policy` have no caller
+in `crates/s1/src` — only in the tests. So `method_for` is always handed `None`.
+What blocks the call is the `Features` the policy is consulted about: they are a
+property of where the population stands now rather than of what was learned, and a
+start-up that derived "how far from the lineage root" and "did the last evaluation
+improve" from nothing would be inventing the state the policy keys on. That is a
+decision, not a wiring task.
+
+The write side is wired anyway, because the combination made it a trap:
+`meta_optimizer_step` appends an `rl_policy_checkpoint` naming an object and the
+binary's `persist_objects` never took it, so the first deployment to wire `restore`
+would have appended an event naming an object nothing stored. `rl::put` is now
+called where every other minted object is stored, before the events are queued.
+It is **unexercised**: the only path that reaches it is an `rl` campaign, which is
+the path above, so it is correct by the same rule as its neighbours rather than by a
+test or a hand run. A campaign needs a method, a budget and a stop policy
 nobody has written down, and a `Campaign` is also not yet an object a config can
 name by hash. Restoring also needs the `Features` the policy is consulted about,
 which are a property of where the population stands now rather than of what was

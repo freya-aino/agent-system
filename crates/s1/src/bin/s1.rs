@@ -1114,6 +1114,15 @@ async fn persist_objects(
             .put_verified(agent_contracts::store::Zone::Inbound, &object.id, &bytes)
             .await?;
     }
+    // The policy a campaign step learned, under the same rule as every other object
+    // a turn minted: stored **here**, before the caller queues the events, because
+    // `meta_optimizer_step` appends an `rl_policy_checkpoint` naming it and an event
+    // naming an object the store does not hold is a dangling reference — and the
+    // restart that followed it would refuse the campaign it was told to run.
+    if let Some(checkpoint) = loops.take_checkpoint() {
+        let id = agent_s1::rl::put(store.as_ref(), &checkpoint).await?;
+        eprintln!("s1: checkpointed the policy as {id}");
+    }
     Ok(n)
 }
 
