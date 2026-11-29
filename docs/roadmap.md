@@ -61,13 +61,20 @@ from the log**, not read from config and not carried in memory.
 
 **Closed so far:** S1 opens a real store and writes a real event log, and a restarted
 service rebuilds its read models and its populations from it; it drives C6's
-selection step under the shard's fence; a seed set can be imported and is runnable;
-the management UI builds; there is CI and a committed devenv.
+selection step under the shard's fence; **all six plug-in points are reachable from
+the binary**, so a campaign runs and the archive takes cells; a candidate is
+proposed, gated, served and decided, and the promotion queue is itself a fold of the
+log; a trained RL policy survives a restart as a checkpoint object the log names;
+the adoption rule runs on campaigns that happened; a seed set can be imported and is
+runnable; the management UI builds; there is CI and a committed devenv.
 
-**Still open:** two of the six plug-in points, so no campaign and no archive
-commit; nothing enqueues a promotion proposal, so `GET /promotions` is still empty; selection evaluating inside the writer rather than through the
-queue it now has; M7's three boot blockers; RL and the LLM proposer; the OTel sink;
-Swarms for the research and document seeds.
+**Still open:** selection evaluating inside the writer rather than through the queue
+it now has, and a campaign step running every slice under one claim — the same
+decision twice, and both are design decisions rather than refactors; `build_bundle`,
+which needs a router seed no seed set ships; the archive as a projection nothing
+rebuilds at start-up, because nothing stores the `FitnessRecord` a replay needs;
+M7's last boot blocker, which is an approval; Swarms for the research and document
+seeds, and the quality metric that telling two search methods apart would need.
 
 Recorded here rather than in a commit message nobody will find again, and stated as
 the code is rather than as the design intends:
@@ -82,12 +89,12 @@ the code is rather than as the design intends:
 | driver-fc Firecracker | yes (54/55 tests run anywhere) | linked and checked at start-up; cannot boot without a vsock guest |
 | C4 store: disk/S3/Postgres, log, leases, genealogy | yes | **yes** (S1; Postgres/S3 behind cargo features) |
 | C3 metrics, paired statistics, calibration | yes | partly |
-| C5 archive / MAP-Elites | yes | **yes** (`plugins::Archive`) |
+| C5 archive / MAP-Elites | yes | **yes** (`plugins::Archive`, `[search.archive]`); the view is not rebuilt at start-up and has no route |
 | C6 optimizer: funnel, operators, racing | yes | **yes** (`s1::loops`) |
-| C7 meta-optimizer: MCMC, QD, RL | yes | **yes** (`plugins::MetaOptimizer`; RL needs a trained policy) |
+| C7 meta-optimizer: MCMC, QD, RL | yes | **yes** (`plugins::MetaOptimizer`, `[search.campaign]`); RL runs under a policy restored from the log, and is refused without one |
 | C13 swarm | yes | **yes** (the evaluation environment) |
 | C8 router | yes | yes |
-| C9 promotion, gates, bundle signing | yes | propose, gate and approve yes; a bundle build needs a router seed |
+| C9 promotion, gates, bundle signing | yes | **propose, gate, serve, approve** — all of it, folded from the log; a bundle build needs a router seed |
 | C12 observability, scrubbing, drift | yes | **yes**, OTLP export included |
 | C10 S1 service | yes | store, log, search and run workers |
 | C11 S2 service | yes | yes |
@@ -243,8 +250,9 @@ Two defects this uncovered:
   `BuildRequest` needs a **router Unit** and a default generalist for cold starts,
   and no seed set ships either. A bundle built without a router is a deployment with
   nothing to route with, so it names what is absent.
-- `plugins::{MetaOptimizer, Archive}` have no implementations, so no campaign runs
-  and no archive commit happens.
+- **Closed: `plugins::{MetaOptimizer, Archive}` are reachable from the binary**, so
+  a campaign runs and an archive commit places candidates — see "The archive and the
+  campaign, as of this work".
 - **Closed: `Promotions::enqueue` and `record_gate` have callers**, the queue is a
   fold of the log, and `GET /promotions` serves what the gates judged — see "The
   promotion loop, as of this work".
@@ -602,6 +610,117 @@ view's effect panel and "blocked by" line still cannot render; the Approve/Rejec
 buttons still surface a 503 with a retry that cannot succeed; nine served routes no
 view uses, `POST /experiments` among them, so the UI cannot submit an experiment;
 and there are no tests in `web/`.
+
+### The archive and the campaign, as of this work
+
+**Closed: candidates are placed in the archive, and a campaign runs.** The last two
+plug-in points had implementations and no way to reach them — `Loops::with_archive`
+and `Loops::with_campaign` had no callers and no config section named either — so
+"two of the six plug-in points, so no campaign and no archive commit" was true of a
+running binary even though the trait impls were there to read. Verified by hand on
+the shipped seed set, with the disk store and the disk log:
+
+```text
+agent-s1 --config s1.toml      archive sha256:8af7e688… over 1920 cell(s) of descriptor space
+                               search ready for population pop-1 over 3 swarm variation(s)
+                               stored 2 new object(s) … linked 2 child(ren)
+                               the archive took 2 cell(s) this turn
+                               appended 11 event(s) to pop-1-0, head 11
+<with [search.campaign]>       campaign sha256:5a5a… under Mcmc, budget 0.05
+                               C7 drives C6 for pop-1: the writer runs campaign
+                               slices, not bare generations
+                               appended 27 event(s) to pop-1-0, head 27
+```
+
+The log of the second run holds `campaign_started` 7, `campaign_stopped` 7,
+`generation` 25, `committed` 18, `elite_replaced` 3 — the decisions and the work
+they caused, in one shard's log, appended by the one path that appends.
+
+**What the archive commit took.** Three things were wrong, and none of them was
+missing code:
+
+- **Registration places nothing.** `View::register` puts a Unit in a cell as
+  `unscored`, and an unscored entry can never hold one. The commit called it and
+  stopped, so C5's dominance test — statistical, at the spec's margin, after a
+  minimum dwell — never ran and **nothing ever became an elite**. The commit now
+  goes through C5's own `rebuild::apply`, which is the path a replay takes: live
+  registration and replay through one function is the only way the two can be
+  guaranteed to agree.
+- **The event was not C5's.** It appended `elite_replaced` carrying an
+  `ArchiveEntry` — a kind the store knows under a payload it does not — and filed
+  it under the Unit rather than under the archive, which is the field `events.md`
+  indexes that kind by. A reader asking "what happened in this archive" would have
+  found nothing. The events are now the ones C5 returns, and `archive::draft_of`
+  files each under its own indexed field, refusing a kind whose subject is a *name*
+  rather than a hash (a pool is named) instead of inventing one.
+- **The metric is the suite's.** C5 never picks one; neither does this. It is the
+  suite's declared quality floor, and the environment's quality metric where the
+  suite declares none — the same number the non-inferiority gate judges on, so a
+  cell and a promotion are decided on one metric rather than two.
+
+`[search.archive]` names the hashed `ArchiveSpec` the store holds, or nothing, in
+which case C5's `default_spec` for the population's level is used — whose id is
+still the hash of its content, so neither path lets the service invent a
+descriptor. Islands are one per seed lineage, derived from `seeds` rather than
+configured beside it and then disagreeing with it. The commit is its own
+single-writer claim (`WriterLoop::ArchiveCommit`), and it runs after the minted
+objects are stored and after the events that commit them are queued, so an
+`elite_replaced` never names a Unit a reader cannot resolve.
+
+**What the campaign took.** `meta_optimizer_step` called `run_campaign`, which runs
+C6's bandit for **every** method including `rl` — the one way a campaign can report
+a result under a method that did not produce it, and exactly what `method_for`
+exists to refuse. It now dispatches through `run_campaign_with(method_for(..))`, with the
+policy restored from the log borrowed into the method — so `rl` runs under what it
+learned, and a campaign naming `rl` with no checkpoint behind it is refused by name
+rather than quietly served by the bandit. It also cut the plan to a constant three-slice window while the
+stop test applied the campaign's own `plateau.window`, so a plan watched for a
+plateau over a different number of slices than the policy tested for.
+
+`[search.campaign]` declares only what the search does not already pin — the goal,
+the L5 Meta-Optimizer Unit, the method and the budget. The rest is derived: the
+price table is the search's, because a campaign is the unit of comparison and C3
+refuses one spanning two tables; the optimizer template is `config_ref`, which *is*
+the L4 Unit the population runs under; the populations are this node's one, because
+a campaign spanning several needs each one's writer and one writer holds one fence.
+A zero budget is refused rather than run unbounded — C7 reads a zero limit as no
+limit, so the hard stop that exists for when the value model is wrong about itself
+would never fire. The campaign's id is **declared, not derived**: a campaign is not
+a stored object in this workspace (there is no `DomainTag` for one, so nothing can
+content-address it), and an id minted at start-up would make two runs of the same
+campaign impossible to correlate in the log.
+
+The writer tick is now one `search_turn` for both paths, because a campaign's
+slices *are* generations and what happens after them must not differ. Which loop
+runs is chosen there rather than claimed twice: `Coordinator::begin` excludes a
+loop from a second copy of itself, not from the loop that drives it, so a selection
+running beside a campaign step would be two selections over one population.
+
+**Still open here:**
+
+- **The archive is a projection nothing rebuilds.** C5's `rebuild::replay` needs
+  each placement's `Evaluated` record and the log carries only the `evaluation`
+  *hash*; nothing in this service stores the `FitnessRecord` behind it. So a
+  restarted writer starts with an empty view and refills it as the population is
+  measured again. Registering every member at the bottom of every axis instead
+  would claim a coverage the evidence does not support, so it does not.
+- **`archive_view` has no route.** It is implemented and tested as the read it is,
+  and no HTTP handler serves it, so the dashboard still cannot show coverage or the
+  occupied cells.
+- **A campaign step runs the whole campaign in one claim** — every slice, every
+  generation — holding the service lock for the duration. Splitting it across ticks
+  is the same decision already recorded for dispatching selection's evaluations to
+  the queue, and it is not a refactor.
+- **`with_regions` still has no caller**, so `router_priors` yields nothing: a
+  descriptor cell and a task-class region are different spaces, and nothing fits
+  the map between them. That is the state the "Archive priors" note already
+  describes, now reachable from a running binary rather than only from a test.
+- **Observed in the hand run, and not in these seams:** a generation occasionally
+  produces a genealogy edge whose child *is* its parent, and C4 refuses it —
+  `a generation's genealogy could not be written: parent sha256:69c67ee5… of
+  sha256:69c67ee5… is not present`. It is reported and not fatal, as a link failure
+  is, but it means an operator that returned an identical Unit was recorded as its
+  own ancestor's child. Whether C6 should emit that edge at all is C6's call.
 
 ### The promotion loop, as of this work
 
