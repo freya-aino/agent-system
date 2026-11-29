@@ -315,6 +315,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // The promotion queue, folded from the log before anything serves `/promotions`.
+    //
+    // A second pass over the log rather than part of the first, because rebuilding a
+    // proposal needs the candidate's Unit and the registry that holds it belongs to
+    // the search, which is opened above. A node with no search has no registry to
+    // resolve a candidate against and serves no queue — which is honest: it is not
+    // the node that judged them.
+    if let Some(loops) = search.as_mut() {
+        let log = StoreLog::new(Arc::clone(&store));
+        let mut from = 0u64;
+        let mut queued = 0usize;
+        loop {
+            let page = match log.read(&shard, from, agent_s1::storelog::READ_PAGE).await {
+                Ok(page) => page,
+                Err(error) => {
+                    eprintln!("s1: the promotion queue could not be rebuilt: {error}");
+                    break;
+                }
+            };
+            if page.is_empty() {
+                break;
+            }
+            from += page.len() as u64;
+            let mut service = service.lock().await;
+            queued +=
+                agent_s1::promote::replay_queue(&mut service.promotions, loops, &page, now_ms());
+            if page.len() < agent_s1::storelog::READ_PAGE {
+                break;
+            }
+        }
+        if queued > 0 {
+            eprintln!(
+                "s1: {queued} promotion proposal(s) rebuilt from the log, {} still pending",
+                service.lock().await.promotions.pending().len()
+            );
+        }
+    }
+
     // Results travel from the workers to the writer over a channel, because only the
     // lease holder appends. A remote worker would POST them instead; the seam is the
     // same either way, which is why `Writer::apply_result` deduplicates on
@@ -389,7 +427,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move {
         let mut log = StoreLog::new(Arc::clone(&ticking_store));
         let mut writer = Writer::new(tick_shard.clone(), &node);
-        let mut search = search;
         let mut last_generation: i64 = 0;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(TICK_MS)).await;

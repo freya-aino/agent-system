@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use agent_contracts::events::{GateResult, GateVerdict as EventVerdict};
+use agent_contracts::events::{Decided, GateResult, GateVerdict as EventVerdict};
 use agent_contracts::metric::MetricDef;
 use agent_contracts::types::{Budget, HashId, MetricRef};
 use agent_contracts::unit::Limits;
@@ -340,10 +340,20 @@ pub fn queue_proposals(
     for (proposal, provenance) in loops.proposals(events, now) {
         let id = proposal.id.as_str().to_owned();
         let candidate = proposal.candidate.clone();
+        let proposal_id = proposal.id.clone();
         promotions.enqueue(proposal, provenance);
         match loops.promotion_gate(&candidate) {
             Ok(verdict) => {
-                for result in loops.take_gate_results() {
+                for mut result in loops.take_gate_results() {
+                    // **The result names the proposal, not the candidate.** The
+                    // plug-in point is keyed by candidate hash alone
+                    // (`plugins::PromotionGate`), so the gates cannot know the
+                    // proposal's id and C9 stamped the candidate's into the field
+                    // called `proposal`. This is the one place that holds both, so
+                    // it is the one place that can say it correctly — and it has to
+                    // be correct, because it is what attaches a verdict in the log
+                    // back to the entry it judged.
+                    result.proposal = proposal_id.clone();
                     drafts.push(gate_result_draft(&candidate, &result));
                     // A result for a proposal the queue does not hold is a bug
                     // here, not a condition: it was enqueued three lines ago.
@@ -367,13 +377,111 @@ pub fn queue_proposals(
 /// `evidence` is carried in the draft's own `evidence` as well as in the payload,
 /// because that is the field C4 indexes: "why was this gated this way" has to be a
 /// read of the log rather than a search through event data.
+///
+/// Plus one field of S1's own: **`live`**, which side of the evidence the gate was
+/// judged on. `GateResult` has no room for it, and the queue keeps the two apart
+/// because a gate judged on production evidence and one judged on inbound
+/// evaluation are different claims — so a fold that could not tell them apart would
+/// rebuild the queue with the distinction erased. It is additive, so the payload
+/// still reads back as a `GateResult`.
 fn gate_result_draft(candidate: &HashId, result: &GateResult) -> agent_obs::sink::Draft {
+    let mut data = serde_json::to_value(result).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = data.as_object_mut() {
+        object.insert("live".to_owned(), serde_json::Value::Bool(false));
+    }
     agent_obs::sink::Draft {
         kind: "gate_result",
         subject: candidate.clone(),
-        data: serde_json::to_value(result).unwrap_or(serde_json::Value::Null),
+        data,
         evidence: result.evidence.clone(),
     }
+}
+
+/// Rebuild the promotion queue from the log.
+///
+/// **The queue is a read model and nothing else.** It used to live only in the
+/// memory of whichever process had happened to run the generation, so a restart
+/// served an empty queue over a log holding every proposal, every verdict and every
+/// decision — and an operator who restarted the service lost the review they were
+/// in the middle of.
+///
+/// The fold is in the same order the live path runs:
+///
+/// * `promotion_proposed` → a C9 proposal, through the same translation the writer
+///   uses, which is why this needs the loops: rebuilding a proposal needs the
+///   candidate's Unit, and the registry is theirs;
+/// * `gate_result` → recorded against the proposal it names, on the side of the
+///   evidence it was judged on;
+/// * `approved` / `rejected` → restored as decisions, **not re-decided**: the human
+///   clicked once and the log has it.
+///
+/// Idempotent per page, because the log is read in pages and a page may be re-read.
+/// What it does *not* restore is `build_requested`: no bundle can be built at all
+/// (`build_bundle` refuses for want of a router), so there is no event that says one
+/// was, and inventing one from the approvals would be the service asserting a build
+/// that never happened.
+pub fn replay_queue(
+    promotions: &mut crate::promotions::Promotions,
+    loops: &mut crate::loops::Loops,
+    events: &[agent_contracts::trace_event::Event],
+    now: agent_contracts::types::Timestamp,
+) -> usize {
+    // One draft per `promotion_proposed`, so the translation is the writer's own.
+    let proposed: Vec<agent_obs::sink::Draft> = events
+        .iter()
+        .filter(|event| event.kind == "promotion_proposed")
+        .map(|event| agent_obs::sink::Draft {
+            kind: "promotion_proposed",
+            subject: event.subject.clone(),
+            data: event.data.clone(),
+            evidence: event.evidence.clone(),
+        })
+        .collect();
+    let mut queued = 0;
+    for (proposal, provenance) in loops.proposals(&proposed, now) {
+        // Counted only when it is new, so the number an operator reads is proposals
+        // rebuilt rather than events re-read.
+        let known = promotions.get(proposal.id.as_str()).is_ok();
+        promotions.enqueue(proposal, provenance);
+        if !known {
+            queued += 1;
+        }
+    }
+
+    for event in events {
+        match event.kind.as_str() {
+            "gate_result" => {
+                let Ok(result) = serde_json::from_value::<GateResult>(event.data.clone()) else {
+                    continue;
+                };
+                let live = event
+                    .data
+                    .get("live")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let id = result.proposal.as_str().to_owned();
+                // A verdict for a proposal the queue does not hold is not an error:
+                // the proposal may belong to another population's shard, or its
+                // candidate may no longer be in the closure the loops resolved.
+                let already = promotions
+                    .get(&id)
+                    .map(|entry| entry.inbound.contains(&result) || entry.live.contains(&result))
+                    .unwrap_or(false);
+                if !already {
+                    let _ = promotions.record_gate(&id, result, live);
+                }
+            }
+            "approved" | "rejected" => {
+                let Ok(decided) = serde_json::from_value::<Decided>(event.data.clone()) else {
+                    continue;
+                };
+                let id = decided.proposal.as_str().to_owned();
+                let _ = promotions.restore_decision(&id, decided);
+            }
+            _ => {}
+        }
+    }
+    queued
 }
 
 /// The gate policy an object's bytes hold, verified against the hash it was read

@@ -107,6 +107,26 @@ impl Promotions {
             .collect()
     }
 
+    /// Put a decision that is **already in the log** back on the entry.
+    ///
+    /// Not [`Promotions::decide`]: that one takes a decision, checks it and
+    /// produces the event. This one replays an event that was taken, checked and
+    /// appended already, which is the only way a restarted service can know that a
+    /// proposal has an approval against it. Deciding again on replay would append a
+    /// second approval for one human's single click.
+    pub fn restore_decision(&mut self, id: &str, decided: Decided) -> Result<()> {
+        let entry = self
+            .entries
+            .get_mut(id)
+            .ok_or_else(|| S1Error::not_found("promotion", id))?;
+        // Idempotent on the whole decision, because the log is read in pages and a
+        // page may be re-read after a retry.
+        if !entry.decisions.contains(&decided) {
+            entry.decisions.push(decided);
+        }
+        Ok(())
+    }
+
     /// Record a gate result, on the side of the evidence it was judged on.
     pub fn record_gate(&mut self, id: &str, result: GateResult, live: bool) -> Result<()> {
         let entry = self
@@ -201,25 +221,35 @@ impl Promotions {
             Verdict::Approve => "approved",
             Verdict::Reject => "rejected",
         };
+        // **The payload is C9's `Decided`, whole.** It used to be five of its
+        // fields copied out by hand, which left out `decision` — so the only thing
+        // that said whether an event was an approval or a rejection was the event's
+        // *kind*, and the payload could not be read back as the type the contract
+        // defines. A fold over the log could not reconstruct a decision at all, and
+        // `scope` was spelled `scope` here and read as `class` by the one fold that
+        // tried.
+        let mut data = serde_json::to_value(&decided).unwrap_or(json!({}));
+        if let Some(object) = data.as_object_mut() {
+            // The evidence the gates verified, flattened to the same list the
+            // draft's own `evidence` carries: an approval whose evidence is not
+            // named cannot be audited later, and two shapes for one fact would
+            // mean two things to keep in step.
+            object.insert(
+                "evidence".to_owned(),
+                json!(
+                    entry
+                        .results()
+                        .iter()
+                        .flat_map(|result| result.evidence.iter().cloned())
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
         Ok(Incorporated {
             event: Draft {
                 kind,
                 subject: entry.proposal.candidate.clone(),
-                data: json!({
-                    "proposal": entry.proposal.id,
-                    "actor": decided.actor,
-                    "reason": decided.reason,
-                    "scope": decided.scope,
-                    "policy_hash": decided.policy_hash,
-                    // The evidence the gates verified, so the event stands on its
-                    // own: an approval whose evidence is not named cannot be
-                    // audited later.
-                    "evidence": entry
-                        .results()
-                        .iter()
-                        .map(|result| result.evidence.clone())
-                        .collect::<Vec<_>>(),
-                }),
+                data,
                 // The same hashes as the event's own `evidence`, which is what C4
                 // indexes and what makes "why was this promoted" a read of the log
                 // rather than a search through event payloads.

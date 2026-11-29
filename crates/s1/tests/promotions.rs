@@ -660,3 +660,124 @@ async fn an_ungated_proposal_still_names_the_gates_it_is_waiting_on() {
         "and it is blocked, which is what those empty rows explain"
     );
 }
+
+/// A restart rebuilds the queue from the log: the proposal, its verdicts and the
+/// decision taken against it.
+///
+/// The queue used to live only in the memory of whichever process had run the
+/// generation, so a restart served `{"pending": []}` over a log that held all three
+/// — and an operator who restarted the service lost the review they were in the
+/// middle of.
+#[tokio::test]
+async fn the_queue_is_rebuilt_from_the_log() {
+    let World {
+        store,
+        mut loops,
+        policy,
+        candidate,
+    } = world().await;
+    let mut service = service_with_an_approver(policy.clone());
+    let unit = Resolver::unit(loops.registry(), &candidate)
+        .expect("the candidate")
+        .clone();
+    let proposal_event = proposed(&candidate, &unit, &policy.id);
+
+    let judged = agent_s1::promote::queue_proposals(
+        &mut service.promotions,
+        &mut loops,
+        std::slice::from_ref(&proposal_event),
+        NOW,
+    );
+    let id = service.promotions.pending()[0]
+        .proposal
+        .id
+        .as_str()
+        .to_owned();
+    let gates = service.promotions.pending()[0].inbound.len();
+    assert!(gates > 0);
+
+    // Every verdict in the log names the proposal it judged, which is how a fold
+    // attaches it to the right entry. It used to name the *candidate*, because the
+    // plug-in point is keyed by candidate alone.
+    for draft in &judged {
+        assert_eq!(
+            draft.data["proposal"],
+            json!(id),
+            "a verdict that named something other than the proposal could not be \
+             folded back onto it"
+        );
+    }
+
+    // The human decides, and the decision is an event like any other.
+    service.handle(
+        "POST",
+        &format!("/promotions/{id}/approve"),
+        Some("t-app"),
+        &json!({"note": "the numbers hold", "idempotency_key": "k-approve"}),
+        NOW,
+    );
+
+    // Everything the live path produced, appended under the fence.
+    let fence = store
+        .lease(Zone::Inbound, SHARD, 30_000)
+        .await
+        .expect("the lease");
+    let mut log = StoreLog::new(Arc::clone(&store));
+    let mut writer = Writer::new(SHARD.to_owned(), "s1-a");
+    let mut batch = vec![proposal_event];
+    batch.extend(judged);
+    batch.extend(service.take_outbox());
+    writer
+        .append(&batch, &mut log, &fence)
+        .await
+        .expect("the append");
+    let events = log.read(&SHARD.to_owned(), 0, 1_000).await.expect("read");
+
+    // ---- the restart ----
+    let mut restarted = service_with_an_approver(policy.clone());
+    assert!(
+        restarted.promotions.pending().is_empty(),
+        "a fresh process knows nothing until it reads the log"
+    );
+    let queued =
+        agent_s1::promote::replay_queue(&mut restarted.promotions, &mut loops, &events, NOW);
+    assert_eq!(queued, 1, "one proposal came back out of the log");
+
+    let entry = restarted.promotions.get(&id).expect("by its own id");
+    assert_eq!(entry.proposal.candidate, candidate);
+    assert_eq!(
+        entry.inbound.len(),
+        gates,
+        "with every verdict it was judged with, on the side it was judged on"
+    );
+    assert!(entry.live.is_empty(), "and nothing moved to the live side");
+    assert_eq!(
+        entry.decisions.len(),
+        1,
+        "and the approval the human gave, restored rather than taken again"
+    );
+    assert_eq!(entry.decisions[0].actor, "human:app");
+    assert_eq!(
+        entry.decisions[0].decision,
+        agent_contracts::events::Decision::Approve,
+        "which the payload could not have said before: it carried no `decision` at \
+         all, only the event's kind"
+    );
+
+    // Reading the same page twice changes nothing: the log is read in pages and a
+    // page may be re-read after a retry.
+    agent_s1::promote::replay_queue(&mut restarted.promotions, &mut loops, &events, NOW);
+    let entry = restarted.promotions.get(&id).expect("still one entry");
+    assert_eq!(entry.inbound.len(), gates);
+    assert_eq!(entry.decisions.len(), 1);
+
+    // And it serves: the same entry a reviewer was looking at before the restart.
+    let response = restarted.handle("GET", "/promotions", Some("t-app"), &json!({}), NOW);
+    let pending = response.body["pending"]
+        .as_array()
+        .expect("pending")
+        .clone();
+    assert_eq!(pending.len(), 1, "{:?}", response.body);
+    assert_eq!(pending[0]["proposal"], json!(id));
+    assert_eq!(pending[0]["decisions"], json!(1));
+}
