@@ -32,7 +32,7 @@ use agent_s1::auth::Role;
 use agent_s1::config::Config;
 use agent_s1::config::SearchConfig;
 use agent_s1::loops::Loops;
-use agent_s1::plugins::{PromotionGate, Selection};
+use agent_s1::plugins::{Archive, PromotionGate, Selection};
 use agent_s1::service::Service;
 use agent_s1::shards::{Coordinator, DEFAULT_TTL_MS, MemoryLeases, WriterLoop};
 use agent_s1::storelog::StoreLog;
@@ -58,6 +58,14 @@ const TICK_MS: u64 = 5_000;
 /// colon form appended happily to a memory log and was refused by every durable
 /// one — which nothing noticed while the binary appended to no log at all.
 const DEV_SHARD: &str = "pop-1-0";
+
+/// The level of a population S1 searches: L2, an Agent.
+///
+/// Named once rather than written beside every use, because the archive's axes and
+/// the elites a router reads are both per level: two places disagreeing about which
+/// level a population is would place candidates in one space and read priors out of
+/// another.
+const POPULATION_LEVEL: u8 = 2;
 
 /// How often the SSE stream looks for new events.
 const STREAM_POLL_MS: u64 = 500;
@@ -483,6 +491,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             // Into the outbox, so they are appended
                                             // by the one path that appends.
                                             service.extend_outbox(produced.events);
+                                            // Then the archive, over what this
+                                            // generation measured. Its own
+                                            // single-writer loop, claimed
+                                            // separately: an archive commit is not
+                                            // a selection, and it replaces elites,
+                                            // which is a decision about the
+                                            // population. It runs **after** the
+                                            // objects are stored and after the
+                                            // events that commit them are queued,
+                                            // so an `elite_replaced` never names a
+                                            // Unit a reader cannot resolve.
+                                            if loops.has_archive() {
+                                                match coordinator.begin(
+                                                    &tick_shard,
+                                                    WriterLoop::ArchiveCommit,
+                                                    now,
+                                                ) {
+                                                    None => {}
+                                                    Some(_claim) => {
+                                                        let committed =
+                                                            loops.archive_commit(&tick_shard);
+                                                        coordinator.end(
+                                                            &tick_shard,
+                                                            WriterLoop::ArchiveCommit,
+                                                        );
+                                                        match committed {
+                                                            Ok(produced) => {
+                                                                if !produced.events.is_empty() {
+                                                                    eprintln!(
+                                                                        "s1: the archive took \
+                                                                         {} cell(s) this \
+                                                                         generation",
+                                                                        produced.events.len()
+                                                                    );
+                                                                }
+                                                                service
+                                                                    .extend_outbox(produced.events);
+                                                            }
+                                                            Err(error) => eprintln!(
+                                                                "s1: the archive commit \
+                                                                 failed: {error}"
+                                                            ),
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         Err(error) => {
                                             // The events are dropped with the
@@ -830,7 +884,7 @@ async fn open_search(
     let population = agent_contracts::types::Population {
         id: config.population.clone(),
         kind: "agent".to_owned(),
-        level: 2,
+        level: POPULATION_LEVEL,
         shard: shard.to_owned(),
     };
     let mut state = agent_s1::loops::bootstrap_state(
@@ -881,14 +935,34 @@ async fn open_search(
         shard: shard.to_owned(),
         epoch: 0,
     };
-    Ok(Loops::new(
+    let mut loops = Loops::new(
         Arc::new(env),
         connections.to_vec(),
         registry,
         state,
         settings,
         fence,
-    )?)
+    )?;
+
+    // The archive, if the population has one. One island per seed lineage is C5's
+    // own assignment, so the number comes from the seed set rather than from a
+    // second config key that could disagree with it.
+    if let Some(archive) = &config.archive {
+        let view = agent_s1::archive::open(
+            store,
+            archive,
+            POPULATION_LEVEL,
+            config.seeds.len().max(1) as u32,
+        )
+        .await?;
+        eprintln!(
+            "s1: archive {} over {} cell(s) of descriptor space",
+            view.spec().id,
+            view.coverage().total
+        );
+        loops.with_archive(view);
+    }
+    Ok(loops)
 }
 
 /// The price table a run is costed under, read from the store by hash.

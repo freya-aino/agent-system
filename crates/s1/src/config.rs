@@ -204,6 +204,31 @@ pub struct SearchConfig {
     /// five seconds; without this the loop would run as fast as the provider lets it.
     #[serde(default = "default_generation_interval")]
     pub interval_ms: i64,
+    /// The QD archive this population commits its candidates to.
+    ///
+    /// Absent means the population searches **without** an archive, which is a
+    /// legal state and not a degraded one: the funnel still works, and what is lost
+    /// is the descriptor-space coverage C5 keeps and the router priors C8 reads out
+    /// of it.
+    #[serde(default)]
+    pub archive: Option<ArchiveConfig>,
+}
+
+/// The archive one population searches under.
+///
+/// Everything that decides *where* a candidate lands is in one hashed
+/// `ArchiveSpec`, because a descriptor that moved while the archive filled would
+/// make cells meaningless and coverage incomparable across generations. The number
+/// of islands is not here: C5 assigns one per seed lineage, so it is derived from
+/// `seeds` rather than configured beside it and then disagreeing with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveConfig {
+    /// The `ArchiveSpec` object, by the address it is stored under. Absent means
+    /// C5's own `default_spec` for the population's level — whose id is still the
+    /// hash of its content, so neither path lets the service invent a descriptor.
+    #[serde(default)]
+    pub spec: Option<HashId>,
 }
 
 fn default_offspring() -> usize {

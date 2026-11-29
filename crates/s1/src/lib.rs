@@ -52,6 +52,7 @@
 //! deployment, and what keeps the tests free of a database.
 
 pub mod api;
+pub mod archive;
 pub mod assets;
 pub mod auth;
 pub mod backends;
