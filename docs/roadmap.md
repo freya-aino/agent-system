@@ -245,9 +245,9 @@ Two defects this uncovered:
   nothing to route with, so it names what is absent.
 - `plugins::{MetaOptimizer, Archive}` have no implementations, so no campaign runs
   and no archive commit happens.
-- `Promotions::enqueue` and `record_gate` still have no callers: nothing proposes a
-  candidate into the queue, so `GET /promotions` is still empty even though the
-  gates that would judge one now run.
+- **Closed: `Promotions::enqueue` and `record_gate` have callers**, the queue is a
+  fold of the log, and `GET /promotions` serves what the gates judged — see "The
+  promotion loop, as of this work".
 - **Closed: queued jobs run.** `s1::worker` claims a job, evaluates the unit over
   the environment's workload at the job's one seed, stores the Traces and reports a
   typed `JobResult`; the writer applies it and the outcome reaches the log. Four
@@ -375,11 +375,116 @@ is a **refused proposal**: prose, an empty edit list, or an edit outside the clo
 vocabulary costs the arm one call and produces nothing, where guessing at an intent
 would let a model edit a workflow in a way nobody wrote down.
 
-**Still open:** the policy's `logits` are in memory, so a restart forgets what it
-learned — persisting them is a store write nothing does yet. And `baseline::adopt`
-is still fed by hand-written `MethodResult` literals in `m5.rs` rather than by real
-paired campaigns, so the adoption arithmetic is verified and the comparison has
-still never been run on measured outcomes.
+Both gaps this section used to end on — the policy's `logits` living only in memory,
+and `baseline::adopt` fed by literals rather than by campaigns — are closed in the
+two sections that follow.
+
+### The RL policy's memory, as of this work
+
+**Closed: a trained policy survives a restart.** It used to live only in the
+`Loops` that held it — `rl::Learned` learned from every slice's `pareto_advance`
+and nothing ever wrote the weights anywhere, so a restart started the next
+campaign uniform and threw away whatever the deployment had paid to learn.
+
+The weights are now a **checkpoint object named by an event**, which is the shape
+the rest of the service uses: `rl::Checkpoint` goes in through
+`canon::object_bytes` and `put_verified` under its own domain tag (`policy`), and
+an `rl_policy_checkpoint` event whose **subject is that object's hash** says which
+checkpoint is current. A restart is therefore a fold: `s1::rl::restore` pages the
+shard's log, keeps the last checkpoint it names, fetches those bytes, and
+validates them. Nothing is read from config and nothing is carried across in
+memory — `crates/s1/tests/rl_restart.rs` opens a second `Store` and a second
+`StoreLog` over the same directory, so if the preference arrives it came off the
+disk.
+
+Both halves are needed and neither is enough. An object store has no order and no
+fence, so *which* policy is current is a decision and a decision is an event,
+appended by the lease holder under the shard's epoch like every other. And an
+event cannot carry the weights: the table grows with the states the policy has
+visited, events are immutable, so inlining it would put every intermediate copy of
+the table in the log and make "the current policy" something a reader
+reconstructs by replaying arithmetic rather than a hash it can fetch and verify.
+
+Four things this uncovered, each a defect rather than a missing feature:
+
+- **`campaign::method_for` consumed the policy.** A method that owns the policy
+  drops it when the campaign ends — so even within one process, what a campaign
+  learned was discarded the moment it finished. It now borrows, and `Method` is
+  implemented for `&mut Learned`. This, not the absence of a store write, is why
+  the logits were in memory: there was nothing left to write.
+- **Serde runs no constructor.** `Policy::new` refuses no arms and a learning rate
+  outside (0, 1], and a deserialised policy had been through none of it. A
+  truncated logit row, a `NaN` weight, a `wins` above `campaigns` or a counter C0
+  cannot encode would all have loaded silently and then chosen arms.
+  `Checkpoint::validate` re-checks the invariants on the way in **and** out, and
+  every failure is a refusal.
+- **A checkpoint has to be encodable to exist.** C0 refuses an integer above 2^53,
+  so a counter past it is a policy that cannot be stored at all. It is refused
+  where the checkpoint is built rather than at the put, and a test pins the
+  property for a long-trained policy with many visited states — the same property
+  C0 pins for every derived seed.
+- **Absent and corrupt are the same answer: refused.** A campaign naming `rl`
+  without a trained policy is already refused rather than quietly running the
+  bandit, and that refusal is only honest if loading cannot substitute a fresh
+  uniform policy for the trained one. A log that names no checkpoint restores
+  `None`, which `method_for` refuses; bytes that do not parse, do not validate, or
+  re-encode to a different hash than the one that named them are an error. None of
+  them is a zeroed policy.
+
+A loop reports and the writer persists, as everywhere else: `Loops::take_checkpoint`
+hands over the object the way `new_objects` hands over a generation's Units, and
+the caller `put`s it **before** appending the event that names it — an event naming
+a checkpoint the store does not hold would be a dangling reference, and the restart
+that followed it would refuse the campaign it was told to run. Only a campaign that
+actually ran under the policy checkpoints it, so an MCMC campaign writes no object
+and no event saying nothing new.
+
+**Still open:** nothing in `agent-s1`'s own tick drives a campaign yet. There is no
+`[campaign]` section and `Loops::with_campaign` still has no caller outside the
+tests, so the checkpoint is written by whatever calls `meta_optimizer_step` — today
+that is `crates/s1/tests/rl_restart.rs`, over a real store, a real log and the real
+writer, and not the binary. A campaign needs a method, a budget and a stop policy
+nobody has written down, and a `Campaign` is also not yet an object a config can
+name by hash. Restoring also needs the `Features` the policy is consulted about,
+which are a property of where the population stands now rather than of what was
+learned, so they are passed in: a start-up that derived "how far from the lineage
+root" and "did the last evaluation improve" from nothing would be inventing the
+state the policy keys on.
+
+### The adoption rule, run on campaigns that happened
+
+**Closed, and the answer is "not yet".** `baseline::adopt` had only ever been fed
+hand-written `MethodResult` literals, because nothing could build one from a
+campaign: there was no constructor at all. `baseline::result_of` is it — the spend
+is what the slices actually cost, the value is the best candidate's own reward, the
+seeds are the campaign's own — and `Loops::take_method_result` reports it, so the
+comparison now runs on measured outcomes. `crates/s1/tests/campaign_baseline.rs`
+runs ten campaigns, five pairs, each pair the *same* campaign spent by `rl` and by
+`mcmc` over the same starting population, every evaluation a real run against the
+testkit's Swarm.
+
+Two things it establishes, and one of them is a limit:
+
+- **The pairs are comparable.** C7 refuses a comparison whose two halves did not
+  spend the same amount, and two methods given one campaign's budget do land within
+  its 1% tolerance — because a slice stops on its budget rather than on a generation
+  count. A pairing is on seeds, datasets and budget, and all three are the
+  campaign's, which is why a pair shares a campaign id and differs only in `method`.
+- **It cannot tell the two methods apart, and says so.** Every campaign's value is
+  identical, because the only metric this environment ships is `completion_rate` —
+  programmatic, payload-blind and *saturated*: every candidate finishes. So every
+  pair is a tie, the sign test conditions on the decided pairs and there are none,
+  and no method is adopted. That is a statement about the evidence rather than about
+  the methods, and it is the same gap recorded under the seed set: telling two
+  search methods apart needs a metric with spread, which means a quality metric,
+  which needs a hand-labelled corpus to calibrate against. None exists.
+
+**Still open here:** nothing persists a `MethodResult` or appends C7's
+`baseline_result` event, so the five campaigns an adoption needs cannot yet
+accumulate across restarts the way the policy now does — the comparison runs
+inside one process or not at all. And `m5.rs`'s literals stay, because they are
+what pins the arithmetic itself: a rule that can only be exercised on evidence
+that happens to be decisive is a rule nobody has tested.
 
 ### M7, as of this work — three of four blockers closed
 
@@ -498,6 +603,124 @@ buttons still surface a 503 with a retry that cannot succeed; nine served routes
 view uses, `POST /experiments` among them, so the UI cannot submit an experiment;
 and there are no tests in `web/`.
 
+### The promotion loop, as of this work
+
+**Closed: a candidate is proposed, gated, served and decided.** Every piece of this
+existed and none of them were joined. C6 appended `promotion_proposed`, C9's gates
+were complete and tested, `Promotions::enqueue` and `record_gate` compiled — and
+`GET /promotions` returned `{"pending": []}` in every deployment, while `decide` and
+`explain` were called by nothing at all. The forty lines that would have joined them
+lived inside the binary's writer tick, which is the one part of the service no test
+can reach, so none of it had ever run.
+
+`promote::queue_proposals` is that block, in the library: proposals go on the queue
+by their own id, the gates judge each one, every verdict is recorded against the
+proposal *and* returned as a `gate_result` draft for the writer to append under the
+fence — a loop produces events, it does not append them.
+`crates/s1/tests/promotions.rs` drives the chain against a real store, a real Swarm
+and the HTTP handler: one proposal queued, four gate results in the log,
+`GET /promotions` serving the class, the per-gate effect and the "blocked by" line,
+an approval answering 200, and the `approved{actor, scope, evidence}` event it
+leaves in the outbox.
+
+**The verdict for a fresh candidate is `inconclusive`, and the queue serves it
+anyway.** Nothing has served the candidate, so the live gates have not finished
+judging it. A human may still decide — the decision is recorded — and the build
+stays blocked, with `blocked_by` naming the gates that have not finished and the
+approvals that are missing. That is what the third verdict is for, and
+`crates/s1/tests/search_tick.rs` still pins it against the other answer: a candidate
+advertising no function *fails*, because there would be nothing to serve.
+
+**Closed: the gate policy in force is folded from the log.** Every event in the
+chain names the policy it was judged under — `promotion_proposed.gate_policy`, a
+`gate_result.policy`, a decision's `policy_hash` — so `loops::fold_policy_ref` reads
+the hash out of the log and `promote::policy_of` reads the bytes out of the store,
+verifying the digest against the address it was fetched by. `[search].gate_policy` is
+only a bootstrap: C6 copies it into the first proposal, and from then on the log is
+the authority. The service and the loops are handed the same policy, because the
+loops gate a candidate and the handler approves it, and a proposal naming a policy
+this shard does not judge under is refused rather than judged against thresholds
+nobody can show. A policy the store does not hold is not fatal and not silent: C9's
+default stands, which has a different hash, so every proposal is blocked on the
+mismatch and the start-up line says why.
+
+**Closed: the queue is a fold of the log.** `Promotions` lived only in the memory of
+whichever process had run the generation, so a restart served an empty queue over a
+log holding every proposal, every verdict and every decision — it was the one read
+model here that was not a projection. `promote::replay_queue` folds it in the order
+the live path runs, and an `approved` event is **restored rather than re-decided**:
+the human clicked once and the log has it. The binary folds it at start-up after the
+search is open, because rebuilding a proposal needs the candidate's Unit and the
+registry that holds one belongs to the search — so a node that runs no search serves
+no queue, which is honest, since it is not the node that judged them.
+
+Seven defects this uncovered, each of them a claim stronger than the log supports:
+
+- **A gate policy could not be stored at its own address.** A store is
+  content-addressed by `sha256(bytes)` and a policy's identity is `policy_ref`, the
+  digest of its content *without* `id` — a value cannot contain its own digest. The
+  two agree only for the `id`-less encoding and nothing produced it, so a policy put
+  in a store landed under a hash no gate result names. `promote::policy_bytes` is now
+  the only producer and `policy_of` the only reader.
+- **`fold_standing` counted the Optimizer's own approvals** towards the record that
+  lets the Optimizer approve. Twenty self-approvals would have qualified a class.
+- **It counted a promotion the moment it was approved**, where C9's `is_clean`
+  requires it to have survived `DEMOTION_WINDOW_MS` without a demotion — so a
+  deployment could have qualified a class in an afternoon.
+- **It read the change class from a `class` field**, and the event C9 defines has no
+  such field: the class is `scope`. So no approval this service appends was ever
+  counted at all, which is what hid the other two.
+- **An `approved` event could not be read back as a decision.** The payload was five
+  of `Decided`'s fields copied out by hand and `decision` was not among them, so the
+  only thing saying whether an event was an approval or a rejection was its *kind*.
+  The payload is the whole `Decided` now, with the evidence flattened to the same
+  list the draft's own `evidence` carries rather than a list of lists.
+- **A `gate_result` named the candidate in the field called `proposal`**, because the
+  plug-in point is keyed by candidate hash alone and the gates cannot know a
+  proposal's id. `queue_proposals` holds both and is the one place that can say it
+  correctly; without it a verdict in the log cannot be attached back to the entry it
+  judged.
+- **The effect panel could not have rendered.** The API serves `effect` as one row
+  per gate and the view passed that list to a component wanting a single
+  `{mean, n}`, so it said "no evidence" for every proposal however much there was;
+  and the approve path read `result.build`, which no response carries, so an approval
+  that queued a build reported itself as blocked by an empty list. The panel is a
+  table now, one row per gate the class requires — **including the gates nothing has
+  run**, which `list_promotions` used to drop and which are exactly the reason a
+  candidate is blocked.
+
+**Still open here:**
+
+- **`build_bundle` still refuses**, so an approval that satisfies every gate and
+  every approver queues nothing. The reason is unchanged and is not missing code:
+  C9's `BuildRequest` needs a router Unit and a default generalist, and no seed set
+  ships either. The end of this loop is therefore an `approved` event in the log, and
+  `build_requested` is deliberately not restored on replay — no event says a build
+  happened, and deriving one from the approvals would assert a build that did not.
+- **No seed set ships a gate policy object**, so a deployment that configures a
+  search has to put one in the store by hand (`promote::policy_bytes` is what writes
+  the right bytes). Until it does, its proposals are blocked on the policy mismatch.
+- **The Optimizer can never approve anything**, and that is correct rather than a
+  gap: `OptimizerStanding::check` also wants 95% agreement between its shadow
+  recommendations and the human decisions, and nothing here produces a shadow
+  recommendation. The standing is folded at start-up only, so an approval that
+  crosses its thirty-day mark while the process runs is not counted until the next
+  restart.
+- **A `demoted` event names a deployment and no class.** Deriving the class needs a
+  bundle-to-proposal map, which cannot exist while no bundle can be built, so a
+  demotion restarts every class's count and revokes only a class the event names.
+- **The live half of the evidence is still absent.** The baseline's own numbers, the
+  adversarial cohort, the router's evidence and the live windows arrive by telemetry
+  and belong to the sink, so every `gate_result` in the log so far is an inbound one.
+  Each absent piece makes its gates inconclusive, which is why a fresh candidate's
+  verdict is inconclusive and not a pass.
+- **Nothing proposes a candidate on its own merits yet.** A proposal needs three
+  Swarm variations and three stable generations (C6), and only the assistant seed has
+  one Swarm — so the join is tested end to end but the running service's queue fills
+  only once a population has several environments.
+- One smaller thing in the view: the note field is a single variable shared by every
+  proposal on the page, so typing a note against one shows it against all of them.
+
 ### Routes and smaller defects
 
 - **Closed: `/lineages/{root}` and `/units/{hash}` are served**, from C4 by the
@@ -506,24 +729,60 @@ and there are no tests in `web/`.
   route table, token table and roles rather than a second copy of those rules.
   Verified by hand against an imported seed set: a candidate's lineage root is the
   seed it descends from, one hop up.
-- **`POST /promotions/{id}/approve` needs the gate policy and the Optimizer's
-  standing from the log**, which the writer loop does not load; the workflow itself
-  (`s1::promotions`) is complete and tested against C9. `Promotions::enqueue` and
-  `record_gate` have no callers either, so `GET /promotions` always returns an empty
-  list and `decide`/`explain` are untested.
 - **`POST /deployments/{root}/drain` can never succeed** — routed, authorized,
   tested as mutating, handler returns 503.
-- **The OpenAPI document has drifted from the router** it claims it cannot drift
-  from: it advertises colon-form paths (`:approve`, `:pause`, …) that `Route::parse`
-  cannot match, a test pins the colon form, and three served routes
-  (`GET /openapi.json`, the drain route, `POST /policy/auto-incorporate`) are
-  missing from it.
-- `Projections::apply_event` has no production caller, so `kind_counts()` and
-  `operator_failure_rate()` are always empty in a running service.
-- Soft budget alerts are computed and discarded in `writer.rs`; no `budget_alert`
-  event is ever emitted.
-- `/events` cannot honour `lineage_of`, `data`, `seq` or `ts`; it reports them
-  unhonoured and calls them "a query for the store" — a store query S1 cannot make.
+- **Closed: the OpenAPI document covers exactly the routes the router serves.** The
+  colon forms and the three omitted routes were already gone — the table had been
+  rewritten and the test that pinned `:approve` with it — but only one direction was
+  checked: every documented path parsed to the route it claimed, and nothing could
+  notice a route served and left unadvertised, which is how `GET /openapi.json`, the
+  drain route and `POST /policy/auto-incorporate` went missing in the first place.
+  `Route::parse` is a pure function of the method and the path's segments, so the
+  other direction is now a test rather than a review: it takes every
+  segment-shaped string literal in `api.rs` — which is where a route's literal
+  segments are written, so a new route brings its own vocabulary — crosses it with
+  the methods and depths the router matches on, collects the routes that come back,
+  and asserts the table covers exactly that set. Removing one entry fails it by
+  name.
+- **Closed: the projections are folded on the path a running service takes.**
+  `Projections::apply_event` has had a production caller since the service composed
+  the system: the writer reads its own appended batch back and folds *that* through
+  `Service::replay`, which is the same call start-up makes, so `kind_counts()` and
+  `operator_failure_rate()` are populated in a running service and a restarted one
+  identically. What was missing was a test over that path — the counters were only
+  ever asserted by calling the fold directly — so there is now one that appends
+  through the writer, reads the batch back as the tick does, and asks the counters.
+- **Closed: a crossed soft budget cap is an event.** `soft_alerts` was recomputed on
+  every settled result and the answer dropped on the floor, so the only place a
+  crossed soft cap was ever visible was `/healthz` recomputing it live: nothing in
+  the log, nothing a dashboard could show after a restart, nothing a replay could
+  reproduce. The writer now appends `budget_alert` through the one path that
+  appends, once per crossing, re-armed when the spend falls back under the cap — a
+  rolling window's does. It is its own kind rather than a flag on
+  `budget_exhausted` because it stops nothing: dispatch continues, which the test
+  asserts. Registered in the store's kind table (indexed on `scope`, like
+  `budget_exhausted`), in `events.md` and in the typed registry. Its subject is the
+  experiment or lineage the budget is about, where the account names one.
+- **Closed, three of four: `/events` honours `seq`, `ts` and `data`.** All three
+  were reported unhonoured and all three are predicates over fields a feed line
+  already carries, so a caller who filtered by them got the unfiltered window back
+  with a note. The window now evaluates them: `seq` over the event's own shard
+  sequence — not the feed cursor, which spans shards and is what `since` pages by —
+  `ts` over the event's stamp, and `data` through C4's own `matches_data_predicate`,
+  made public so that what a `data` predicate means has one definition instead of
+  one per reader. A path the kind never declared indexed therefore matches nothing
+  here either, which is the store's rule and not a second one. The query string
+  gained `seq=from..to`, `ts=from..to` (either end may be empty) and a repeatable,
+  conjunctive `data=path:op:value` with `eq|in|gte|lte`; a malformed one is reported
+  in `ignored` rather than read as unbounded.
+- **`lineage_of` is still unhonoured, and still says so.** It expands to the
+  genealogy closure of a Unit, a recursive read of C4's graph index; the handler
+  that serves `/events` is sync and holds no store, which is the same reason
+  `/lineages/{root}` is served by the HTTP layer. A subject set guessed from the
+  window would be a subtly wrong lineage, which is worse than a dashboard told to
+  ask the store. Closing it means either moving the route into the HTTP layer beside
+  the two store-served reads, or giving the handler an async seam — a design
+  decision, not a loose end.
 - SSE is a 30 s bounded 500 ms poll of the in-memory feed, not log-driven.
 - `QueueBackend::{Redis,Sqs}`, `ControlBackend::Postgres` and `AuthMode::Oidc` are
   config names with no code behind them; `Queue` is a concrete struct with no trait
