@@ -33,6 +33,10 @@ pub enum DomainTag {
     /// Genealogy, not identity: a `Provenance` record (store.md) is content-addressed
     /// so that every edge explaining a child can reference the same bytes.
     Provenance,
+    /// A learned policy's checkpoint (C7's RL meta-optimizer): the weights a
+    /// restart restores from, stored under their own tag so a policy's bytes can
+    /// never be read back as some other kind of object.
+    Policy,
 }
 
 impl DomainTag {
@@ -48,6 +52,7 @@ impl DomainTag {
             DomainTag::ArchiveSpec => "archive_spec",
             DomainTag::PriceTable => "price_table",
             DomainTag::Provenance => "provenance",
+            DomainTag::Policy => "policy",
         }
     }
 }

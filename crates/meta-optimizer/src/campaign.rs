@@ -324,10 +324,14 @@ impl Method for Bandit {
 /// whose whole contribution is the weighting, which is why it is the one with a
 /// chooser — and it needs a trained `Policy`, so a campaign naming it without one
 /// is told so rather than silently running the bandit.
-pub fn method_for(
+/// The policy is **borrowed**, not consumed: a campaign's whole product is what its
+/// policy learned, and a method that owned it would drop that on the floor — which
+/// is the defect behind "the policy's logits are in memory, so a restart forgets
+/// what it learned". The caller keeps the policy and checkpoints it afterwards.
+pub fn method_for<'a>(
     method: &MethodRef,
-    learned: Option<crate::rl::Learned>,
-) -> Result<Box<dyn Method>, MetaError> {
+    learned: Option<&'a mut crate::rl::Learned>,
+) -> Result<Box<dyn Method + 'a>, MetaError> {
     match method {
         MethodRef::Rl => match learned {
             Some(learned) => Ok(Box::new(learned)),
