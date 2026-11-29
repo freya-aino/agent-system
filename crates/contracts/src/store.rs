@@ -271,7 +271,7 @@ pub fn indexed_field(kind: &str) -> Option<&'static str> {
         "bundle_published" | "deployment_verified" | "deployment_failed" => "bundle",
         "rollout_stage" | "rolled_back" | "demoted" => "deployment",
         "kill_switch" => "scope",
-        "budget_exhausted" => "scope",
+        "budget_exhausted" | "budget_alert" => "scope",
         "infra_failure" => "component",
         "provider_failure" => "connection",
         "telemetry_gap" | "scrub_violation" => "source",

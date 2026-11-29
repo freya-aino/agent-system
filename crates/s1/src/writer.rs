@@ -168,6 +168,10 @@ pub struct Writer {
     actor: Actor,
     /// `(job id, attempt)` of every result already applied.
     applied: std::collections::BTreeSet<(String, u32)>,
+    /// Accounts already reported over their soft cap. One `budget_alert` per
+    /// crossing, not one per settled run: a soft cap stays crossed for as long as
+    /// the spend does, and an alert per result would bury the log it is in.
+    alerted: std::collections::BTreeSet<String>,
 }
 
 impl Writer {
@@ -176,11 +180,54 @@ impl Writer {
             shard,
             actor: Actor::System(node.to_owned()),
             applied: std::collections::BTreeSet::new(),
+            alerted: std::collections::BTreeSet::new(),
         }
     }
 
     pub fn shard(&self) -> &ShardId {
         &self.shard
+    }
+
+    /// A `budget_alert` for every account that has just crossed its soft cap.
+    ///
+    /// An account that has fallen back under it is re-armed, because a rolling
+    /// window's spend does fall back and the second crossing matters as much as the
+    /// first. Nothing here stops dispatch: a soft cap raises an alert and nothing
+    /// more (C10), which is why this is a separate kind from `budget_exhausted`.
+    fn budget_alerts(&mut self, ledger: &Ledger, now: Timestamp) -> Vec<Draft> {
+        let alerting = ledger.soft_alerts(now);
+        self.alerted.retain(|id| alerting.contains(id));
+        let mut drafts = vec![];
+        for id in alerting {
+            if !self.alerted.insert(id.clone()) {
+                continue;
+            }
+            // An account can only be alerting if it exists; the lookup is for its
+            // scope and threshold, not to check that.
+            let Some(account) = ledger.account(&id) else {
+                continue;
+            };
+            let Some(soft_cap) = account.soft_cap else {
+                continue;
+            };
+            drafts.push(Draft {
+                kind: "budget_alert",
+                // The experiment or lineage the budget is about, so the event is
+                // findable by its subject; the global account is about nothing.
+                subject: account
+                    .subject
+                    .clone()
+                    .unwrap_or_else(|| HashId::from_sha256([0; 32])),
+                data: json!({
+                    "scope": account.scope,
+                    "ref": account.id,
+                    "soft_cap": soft_cap,
+                    "spent": ledger.committed(&id, now),
+                }),
+                evidence: vec![],
+            });
+        }
+        drafts
     }
 
     /// Dispatch one job: reserve first, then hand it to the queue.
@@ -253,12 +300,13 @@ impl Writer {
             Err(S1Error::NotFound { .. }) => {}
             Err(other) => return Err(other),
         }
-        for account in ledger
-            .soft_alerts(now)
-            .into_iter()
-            .filter(|id| ledger.account(id).is_some())
-        {
-            let _ = account;
+        // A crossed soft cap is an event, not a number computed and dropped. It
+        // used to be the latter: `soft_alerts` was called here and the result
+        // discarded, so the only place a soft cap was ever visible was the health
+        // route's live recomputation — nothing in the log, so nothing a dashboard
+        // could show after a restart and nothing a replay could reproduce.
+        for draft in self.budget_alerts(ledger, now) {
+            events.push(draft);
         }
         log.append(fence, &self.actor, &events).await?;
         self.applied.insert(key);
@@ -502,6 +550,97 @@ mod tests {
                 isolation_level: "process".into(),
             },
         }
+    }
+
+    /// A soft cap is an alert in the log, once per crossing.
+    ///
+    /// It used to be computed on every settled result and thrown away, so the only
+    /// trace of a crossed soft cap was the health route recomputing it live: a
+    /// restart forgot it had ever happened and a replay could not reproduce it.
+    #[tokio::test]
+    async fn crossing_a_soft_cap_appends_one_budget_alert() {
+        /// Dispatch one job and settle it at 0.2, which is what moves the spend.
+        async fn settle_one(
+            writer: &mut Writer,
+            queue: &mut Queue,
+            ledger: &mut Ledger,
+            log: &mut MemoryLog,
+            seed: u64,
+            now: Timestamp,
+        ) -> Applied {
+            let dispatched = writer.dispatch(job(seed), queue, ledger, now).unwrap();
+            let id = match dispatched {
+                Dispatched::Reserved { job } => job,
+                other => panic!("{other:?}"),
+            };
+            queue.claim(&shard(), &[], 60_000, "w-1", now).unwrap();
+            writer
+                .apply_result(
+                    &result(&id, 1, OutcomeKind::Ok, 0.2),
+                    queue,
+                    ledger,
+                    log,
+                    &fence(1),
+                    now + 1,
+                )
+                .await
+                .unwrap()
+        }
+
+        let mut writer = Writer::new(shard(), "s1-a");
+        let mut queue = Queue::new(QueueConfig::default());
+        let mut ledger = Ledger::new();
+        ledger
+            .open(BudgetAccount {
+                id: "exp-1".into(),
+                scope: BudgetScope::Experiment,
+                subject: Some(HashId::from_sha256([7; 32])),
+                cap: cost_cap(10.0),
+                soft_cap: Some(cost_cap(0.1)),
+                parent: None,
+                state: AccountState::Open,
+                window_ms: None,
+            })
+            .unwrap();
+        let mut log = MemoryLog::default();
+
+        let first = settle_one(&mut writer, &mut queue, &mut ledger, &mut log, 1, 1_000).await;
+        assert_eq!(
+            first.events.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            vec!["experiment_outcome", "budget_alert"],
+            "the crossing is appended, not recomputed"
+        );
+        let alert = first
+            .events
+            .iter()
+            .find(|d| d.kind == "budget_alert")
+            .expect("the alert");
+        assert_eq!(alert.data["ref"], "exp-1");
+        assert_eq!(alert.data["scope"], "experiment");
+        assert_eq!(alert.data["soft_cap"]["cost"], 0.1);
+        assert_eq!(alert.data["spent"]["cost"], 0.2);
+        assert_eq!(
+            alert.subject,
+            HashId::from_sha256([7; 32]),
+            "the event is about what the budget is about"
+        );
+        assert!(
+            ledger.dispatchable("exp-1"),
+            "a soft cap raises an alert and nothing more"
+        );
+        assert_eq!(
+            log.appended.len(),
+            2,
+            "both drafts went out in the one append the writer makes"
+        );
+
+        // Still over it on the next result, which is not a second crossing.
+        let second = settle_one(&mut writer, &mut queue, &mut ledger, &mut log, 2, 2_000).await;
+        assert_eq!(
+            second.events.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            vec!["experiment_outcome"],
+            "one alert per crossing, not one per settled run"
+        );
     }
 
     #[tokio::test]

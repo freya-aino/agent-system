@@ -74,6 +74,9 @@ kill_switch      { scope[ix]: RevocationScope, mode: "drain"|"stop", reason_code
                    entry: int, issued_by: string }
 budget_exhausted { scope[ix]: "campaign"|"generation"|"shard"|"experiment"|"lineage"|"global",
                    ref: HashId, budget: Budget, spent: Budget }
+budget_alert     { scope[ix]: "campaign"|"generation"|"shard"|"experiment"|"lineage"|"global",
+                   ref: string, soft_cap: Budget, spent: Budget }
+                   // A soft cap was crossed. Dispatch continues; this is an alert, not a stop.
 infra_failure    { component[ix]: string, detail: string, run: RunRef? }
 provider_failure { connection[ix]: Name, model_id: string, detail: string, status: int?, run: RunRef? }
 telemetry_gap    { source[ix]: string, from_seq: int, to_seq: int, dropped_estimate: int }

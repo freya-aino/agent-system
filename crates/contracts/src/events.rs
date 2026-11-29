@@ -135,6 +135,22 @@ pub struct BudgetExhausted {
     pub spent: Budget,
 }
 
+/// `budget_alert`: a soft cap was crossed. **Not a stop** — dispatch continues,
+/// because a soft cap raises an alert and nothing more (C10) — which is why it is a
+/// kind of its own rather than a flag on `budget_exhausted`.
+///
+/// `ref` is the ledger account's id, which is a name (`global`, an experiment id)
+/// rather than a hash: an account is opened by whoever sets the budget, not
+/// derived from content. `budget_exhausted` writes the same shape there today.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetAlert {
+    pub scope: BudgetScope,
+    #[serde(rename = "ref")]
+    pub ref_: String,
+    pub soft_cap: Budget,
+    pub spent: Budget,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetScope {
@@ -587,6 +603,7 @@ mod tests {
             "promotion_proposed",
             "dataset_built",
             "budget_exhausted",
+            "budget_alert",
             "experiment_outcome",
             "pool_admitted",
             "pool_evicted",
