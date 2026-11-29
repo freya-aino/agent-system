@@ -549,6 +549,7 @@ pub const OPERATOR_VERSION: &str = "1.0.0";
 /// reward can chase each other, so a deployment turns this on when it has enough
 /// history for the policy to beat the bandit's own counts — and
 /// [`Policy::adopted`] is what says so, measured rather than assumed.
+#[derive(Debug)]
 pub struct Learned {
     policy: Policy,
     features: Features,

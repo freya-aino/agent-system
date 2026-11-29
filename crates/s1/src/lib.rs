@@ -72,6 +72,7 @@ pub mod promotions;
 pub mod proposer;
 pub mod queue;
 pub mod readmodel;
+pub mod rl;
 pub mod service;
 pub mod shards;
 pub mod sign;

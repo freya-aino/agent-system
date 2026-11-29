@@ -92,6 +92,16 @@ pub struct Loops {
     campaign: Option<agent_contracts::campaign::Campaign>,
     /// Events the campaign's slices produced, collected while C7 drives C6.
     campaign_events: Vec<Draft>,
+    /// The trained policy a campaign naming `rl` runs under, restored from the log
+    /// (`crate::rl::restore`).
+    ///
+    /// `None` is the state of a population that has never trained one, and it is
+    /// why a campaign naming `rl` is *refused*: a uniform policy under the name of
+    /// a trained one would report results under a method that did not produce them.
+    policy: Option<agent_meta_optimizer::rl::Learned>,
+    /// What the policy learned in the last campaign step, for the caller to store
+    /// **before** the event that names it.
+    checkpoint: Option<agent_meta_optimizer::rl::Checkpoint>,
     /// Archive cell to router region, when a region map has been fitted.
     ///
     /// Empty means no priors: the two spaces are different and the mapping is not
@@ -186,6 +196,8 @@ impl Loops {
             links: vec![],
             campaign: None,
             campaign_events: vec![],
+            policy: None,
+            checkpoint: None,
             regions: BTreeMap::new(),
             archive: None,
             // The defaults C9 names until the policy the settings reference is
@@ -298,6 +310,32 @@ impl Loops {
     /// Give this population a campaign to run.
     pub fn with_campaign(&mut self, campaign: agent_contracts::campaign::Campaign) {
         self.campaign = Some(campaign);
+    }
+
+    /// Give this population the trained policy a campaign naming `rl` runs under.
+    ///
+    /// Restored from the log by `crate::rl::restore` rather than constructed here:
+    /// a policy this module built would be a fresh uniform one, which is the thing
+    /// `method_for` refuses.
+    pub fn with_policy(&mut self, policy: agent_meta_optimizer::rl::Learned) {
+        self.policy = Some(policy);
+    }
+
+    /// The policy as it stands, for a caller that wants to report what it knows.
+    pub fn policy(&self) -> Option<&agent_meta_optimizer::rl::Learned> {
+        self.policy.as_ref()
+    }
+
+    /// What the last campaign step learned, in the form a store holds.
+    ///
+    /// Taken, not borrowed, and reported rather than written — the same contract as
+    /// [`Loops::new_objects`] and for the same two reasons: the store is async and
+    /// only the lease holder may append the event that names this object. The
+    /// caller `put`s it **before** appending, because an event naming a checkpoint
+    /// the store does not hold is a dangling reference, and a restart that followed
+    /// it would refuse to run the campaign it was told to run.
+    pub fn take_checkpoint(&mut self) -> Option<agent_meta_optimizer::rl::Checkpoint> {
+        self.checkpoint.take()
     }
 
     /// Give this population an archive.
@@ -741,21 +779,51 @@ impl crate::plugins::MetaOptimizer for Loops {
         let plan = agent_meta_optimizer::campaign::Plan::new(PLATEAU_WINDOW);
         let weights = agent_meta_optimizer::reward::Weights::default();
         self.campaign_events.clear();
-        let outcome = agent_meta_optimizer::campaign::run_campaign(
-            campaign.clone(),
-            weights,
-            &suite,
-            &plan,
-            self,
-        );
+        // The method the campaign names, as something that can choose. Taken out of
+        // `self` so the policy can be borrowed by the method while `self` is
+        // borrowed as the runner — and **borrowed** rather than consumed, because
+        // what the policy learns during the campaign is the thing worth keeping.
+        //
+        // A campaign naming `rl` without a trained policy fails here, before a
+        // penny is spent: running the bandit under its name would report results
+        // under a method that did not produce them.
+        let mut policy = self.policy.take();
+        // Only a campaign that *ran* under the policy has taught it anything, so
+        // only that campaign checkpoints it: a checkpoint written after an MCMC
+        // campaign would be a new object and a new event saying nothing new.
+        let learned_method = campaign.method == agent_contracts::campaign::MethodRef::Rl;
+        let mut refused = None;
+        let outcome =
+            match agent_meta_optimizer::campaign::method_for(&campaign.method, policy.as_mut()) {
+                Ok(mut method) => Some(agent_meta_optimizer::campaign::run_campaign_with(
+                    campaign.clone(),
+                    weights,
+                    &suite,
+                    &plan,
+                    self,
+                    method.as_mut(),
+                )),
+                Err(error) => {
+                    refused = Some(error);
+                    None
+                }
+            };
+        // Whatever the campaign did, the policy goes back: a learned policy dropped
+        // on a failed slice is exactly the forgetting this is here to stop.
+        self.policy = policy;
         // Restored however it ended: a campaign dropped because a slice failed
         // would make the next step report "no campaign configured".
         let campaign_id = campaign.id.clone();
         self.campaign = Some(campaign);
-        let outcome = outcome.map_err(|e| S1Error::Internal {
-            component: "campaign".to_owned(),
-            detail: e.to_string(),
-        })?;
+        if let Some(error) = refused {
+            return Err(S1Error::bad_request("campaign.method", error.to_string()));
+        }
+        let outcome = outcome
+            .expect("a campaign that was not refused ran")
+            .map_err(|e| S1Error::Internal {
+                component: "campaign".to_owned(),
+                detail: e.to_string(),
+            })?;
         // The campaign's own events, plus everything its slices produced: a reader
         // of the log sees both the decision and the work it caused.
         let mut events = std::mem::take(&mut self.campaign_events);
@@ -770,6 +838,14 @@ impl crate::plugins::MetaOptimizer for Loops {
                 data: event.data(),
                 evidence: vec![],
             });
+        }
+        // What the policy learned, as an object for the caller to store and an event
+        // that names it. Without this the campaign's whole product — the only thing
+        // `rl` contributes over the bandit — died with the process.
+        if let Some(policy) = self.policy.as_ref().filter(|_| learned_method) {
+            let checkpoint = policy.checkpoint();
+            events.push(crate::rl::checkpoint_draft(&campaign_id, &checkpoint)?);
+            self.checkpoint = Some(checkpoint);
         }
         Ok(Produced::of(events))
     }
