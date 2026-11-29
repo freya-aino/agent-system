@@ -32,7 +32,7 @@ use agent_s1::auth::Role;
 use agent_s1::config::Config;
 use agent_s1::config::SearchConfig;
 use agent_s1::loops::Loops;
-use agent_s1::plugins::Selection;
+use agent_s1::plugins::{Archive, MetaOptimizer, Selection};
 use agent_s1::service::Service;
 use agent_s1::shards::{Coordinator, DEFAULT_TTL_MS, MemoryLeases, WriterLoop};
 use agent_s1::storelog::StoreLog;
@@ -58,6 +58,14 @@ const TICK_MS: u64 = 5_000;
 /// colon form appended happily to a memory log and was refused by every durable
 /// one — which nothing noticed while the binary appended to no log at all.
 const DEV_SHARD: &str = "pop-1-0";
+
+/// The level of a population S1 searches: L2, an Agent.
+///
+/// Named once rather than written beside every use, because the archive's axes and
+/// the elites a router reads are both per level: two places disagreeing about which
+/// level a population is would place candidates in one space and read priors out of
+/// another.
+const POPULATION_LEVEL: u8 = 2;
 
 /// How often the SSE stream looks for new events.
 const STREAM_POLL_MS: u64 = 500;
@@ -489,98 +497,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("s1: applied {applied} job result(s)");
             }
 
-            // One generation, if a search is configured and it is due.
+            // One turn of the search, if a search is configured and it is due.
             //
             // **Inside the writer, under the fence, one at a time.** C6's selection
             // step is a single-writer loop: two over one population would vary the
-            // same parents twice and commit both. `Coordinator::begin` is the check
-            // and the claim in one step, so the loop cannot be entered twice.
+            // same parents twice and commit both.
             if let Some(loops) = search.as_mut() {
                 // The store granted the lease; the coordinator mirrors it so its
                 // per-loop exclusion is checked against the same epoch C4 verifies.
                 coordinator.adopt(&fence, now);
-                let interval = loops.interval_ms();
-                if now - last_generation >= interval {
-                    // The in-process claim; the store's fence is what stops another
-                    // *node*, and the two are not the same guarantee.
-                    match coordinator.begin(&tick_shard, WriterLoop::Selection, now) {
-                        None => {
-                            // Either the lease lapsed or a generation is still
-                            // running. Both are reasons to wait, not to force it.
-                        }
-                        Some(_claim) => {
-                            last_generation = now;
-                            loops.set_fence(fence.clone());
-                            let outcome = loops.selection_step(&tick_shard);
-                            coordinator.end(&tick_shard, WriterLoop::Selection);
-                            match outcome {
-                                Ok(produced) => {
-                                    // The objects the generation minted go in
-                                    // **before** the events that name them: an event
-                                    // referencing a Unit the store does not hold is a
-                                    // dangling reference, and the log is the thing
-                                    // other components read.
-                                    match persist_objects(&ticking_store, loops).await {
-                                        Ok(n) => {
-                                            if n > 0 {
-                                                eprintln!("s1: stored {n} new object(s)");
-                                            }
-                                            // Then the genealogy, which needs the
-                                            // objects to exist and the events to
-                                            // not yet reference a child with no
-                                            // lineage. Without this every candidate
-                                            // is its own lineage root.
-                                            match persist_links(&ticking_store, loops, &fence).await
-                                            {
-                                                Ok(n) if n > 0 => {
-                                                    eprintln!("s1: linked {n} child(ren)")
-                                                }
-                                                Ok(_) => {}
-                                                Err(error) => eprintln!(
-                                                    "s1: a generation's genealogy could not be \
-                                                     written: {error}"
-                                                ),
-                                            }
-                                            // Candidates the generation proposed:
-                                            // queued, judged, and their verdicts
-                                            // recorded. Until this join existed the
-                                            // `promotion_proposed` events were
-                                            // appended and nothing ever queued one,
-                                            // so `GET /promotions` was always empty.
-                                            //
-                                            // The `gate_result` events it returns go
-                                            // in the outbox with the generation's
-                                            // own, so the judgement is in the log
-                                            // and not only in this process's memory.
-                                            let judged = agent_s1::promote::queue_proposals(
-                                                &mut service.promotions,
-                                                loops,
-                                                &produced.events,
-                                                now,
-                                            );
-                                            // Into the outbox, so they are appended
-                                            // by the one path that appends.
-                                            service.extend_outbox(produced.events);
-                                            service.extend_outbox(judged);
-                                        }
-                                        Err(error) => {
-                                            // The events are dropped with the
-                                            // objects. Appending them over objects
-                                            // that are not there would be worse than
-                                            // losing a generation.
-                                            eprintln!(
-                                                "s1: a generation's objects could not be \
-                                                 stored, so its events are not appended: {error}"
-                                            );
-                                        }
-                                    }
-                                }
-                                Err(error) => {
-                                    eprintln!("s1: generation failed: {error}");
-                                }
-                            }
-                        }
-                    }
+                if now - last_generation >= loops.interval_ms()
+                    && search_turn(
+                        &ticking_store,
+                        &mut service,
+                        loops,
+                        &mut coordinator,
+                        &tick_shard,
+                        &fence,
+                        now,
+                    )
+                    .await
+                {
+                    last_generation = now;
                 }
             }
 
@@ -886,6 +824,119 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One turn of the search, inside the writer and under its fence.
+///
+/// **Which loop runs is not a choice between equals.** When the population has a
+/// campaign, C7 drives C6 — a campaign's slices *are* generations — so running the
+/// selection step beside it would be two selections over one population, which is
+/// exactly what the single-writer rule exists to prevent. `Coordinator::begin`
+/// excludes a loop from a second copy of itself, not from the loop that drives it,
+/// so the choice is made here and the claim names which one ran.
+///
+/// Everything after the loop is the same either way, and that is the point of
+/// having one function: the objects a turn minted are stored **before** the events
+/// that name them, the genealogy after the objects and before the events, the
+/// proposals are queued and gated, and the archive commit runs last over what the
+/// turn measured. A campaign path that persisted any of it differently would make
+/// the log mean two things.
+///
+/// Returns whether a turn ran, so the interval is only advanced when one did.
+async fn search_turn<B: agent_s1::shards::LeaseBackend>(
+    store: &Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    service: &mut Service,
+    loops: &mut Loops,
+    coordinator: &mut Coordinator<B>,
+    shard: &agent_contracts::types::ShardId,
+    fence: &agent_contracts::types::Fence,
+    now: i64,
+) -> bool {
+    let which = if loops.has_campaign() {
+        WriterLoop::MetaOptimizerUpdate
+    } else {
+        WriterLoop::Selection
+    };
+    // The in-process claim; the store's fence is what stops another *node*, and the
+    // two are not the same guarantee. Either the lease lapsed or the loop is still
+    // running: both are reasons to wait, not to force it.
+    let Some(_claim) = coordinator.begin(shard, which, now) else {
+        return false;
+    };
+    loops.set_fence(fence.clone());
+    let outcome = match which {
+        WriterLoop::MetaOptimizerUpdate => loops.meta_optimizer_step(shard),
+        _ => loops.selection_step(shard),
+    };
+    coordinator.end(shard, which);
+    let produced = match outcome {
+        Ok(produced) => produced,
+        Err(error) => {
+            eprintln!("s1: {} failed: {error}", which.as_str());
+            return true;
+        }
+    };
+
+    // The objects the turn minted go in **before** the events that name them: an
+    // event referencing a Unit the store does not hold is a dangling reference, and
+    // the log is the thing other components read.
+    match persist_objects(store, loops).await {
+        Ok(n) if n > 0 => eprintln!("s1: stored {n} new object(s)"),
+        Ok(_) => {}
+        Err(error) => {
+            // The events are dropped with the objects. Appending them over objects
+            // that are not there would be worse than losing a generation.
+            eprintln!(
+                "s1: a generation's objects could not be stored, so its events are \
+                 not appended: {error}"
+            );
+            return true;
+        }
+    }
+    // Then the genealogy, which needs the objects to exist and the events to not yet
+    // reference a child with no lineage. Without this every candidate is its own
+    // lineage root.
+    match persist_links(store, loops, fence).await {
+        Ok(n) if n > 0 => eprintln!("s1: linked {n} child(ren)"),
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("s1: a generation's genealogy could not be written: {error}")
+        }
+    }
+    // Candidates the turn proposed: queued, judged, and their verdicts recorded —
+    // and the `gate_result` drafts it hands back go in the outbox with the turn's
+    // own events, so the judgement is in the log and not only in this process's
+    // memory.
+    let judged =
+        agent_s1::promote::queue_proposals(&mut service.promotions, loops, &produced.events, now);
+    // Into the outbox, so they are appended by the one path that appends.
+    service.extend_outbox(produced.events);
+    service.extend_outbox(judged);
+
+    // Then the archive, over what this turn measured. Its own single-writer loop,
+    // claimed separately: an archive commit is not a selection, and it replaces
+    // elites, which is a decision about the population. It runs **after** the
+    // objects are stored and after the events that commit them are queued, so an
+    // `elite_replaced` never names a Unit a reader cannot resolve.
+    if loops.has_archive()
+        && let Some(_claim) = coordinator.begin(shard, WriterLoop::ArchiveCommit, now)
+    {
+        let committed = loops.archive_commit(shard);
+        coordinator.end(shard, WriterLoop::ArchiveCommit);
+        match committed {
+            Ok(produced) => {
+                if !produced.events.is_empty() {
+                    eprintln!(
+                        "s1: the archive took {} cell(s) this turn",
+                        produced.events.len()
+                    );
+                }
+                service.extend_outbox(produced.events);
+            }
+            Err(error) => eprintln!("s1: the archive commit failed: {error}"),
+        }
+    }
+    true
+}
+
 /// Build the search loops for this node's shard.
 ///
 /// Three reads, in this order: the environment (one Swarm hash fixes the workload
@@ -909,7 +960,7 @@ async fn open_search(
     let population = agent_contracts::types::Population {
         id: config.population.clone(),
         kind: "agent".to_owned(),
-        level: 2,
+        level: POPULATION_LEVEL,
         shard: shard.to_owned(),
     };
     let mut state = agent_s1::loops::bootstrap_state(
@@ -960,14 +1011,54 @@ async fn open_search(
         shard: shard.to_owned(),
         epoch: 0,
     };
-    Ok(Loops::new(
+    let mut loops = Loops::new(
         Arc::new(env),
         connections.to_vec(),
         registry,
         state,
         settings,
         fence,
-    )?)
+    )?;
+
+    // The archive, if the population has one. One island per seed lineage is C5's
+    // own assignment, so the number comes from the seed set rather than from a
+    // second config key that could disagree with it.
+    if let Some(archive) = &config.archive {
+        let view = agent_s1::archive::open(
+            store,
+            archive,
+            POPULATION_LEVEL,
+            config.seeds.len().max(1) as u32,
+        )
+        .await?;
+        eprintln!(
+            "s1: archive {} over {} cell(s) of descriptor space",
+            view.spec().id,
+            view.coverage().total
+        );
+        loops.with_archive(view);
+    }
+
+    // The campaign, if C7 drives this population. Built at start-up so a campaign
+    // naming a method this service cannot run — `rl` without a trained policy — or
+    // a budget it cannot account fails the start rather than the first tick.
+    if let Some(declared) = &config.campaign {
+        let campaign =
+            agent_s1::campaign::of(config, declared, &shard.to_owned(), POPULATION_LEVEL)?;
+        agent_meta_optimizer::campaign::method_for(&campaign.method, None)
+            .map_err(|e| agent_s1::S1Error::config("search.campaign.method", e.to_string()))?;
+        eprintln!(
+            "s1: campaign {} ({}) under {:?}, budget {}",
+            campaign.id, campaign.goal, campaign.method, campaign.budget.cost
+        );
+        eprintln!(
+            "s1: C7 drives C6 for {}: the writer runs campaign slices, not bare \
+             generations",
+            config.population
+        );
+        loops.with_campaign(campaign);
+    }
+    Ok(loops)
 }
 
 /// The price table a run is costed under, read from the store by hash.

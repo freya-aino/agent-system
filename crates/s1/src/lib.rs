@@ -52,10 +52,12 @@
 //! deployment, and what keeps the tests free of a database.
 
 pub mod api;
+pub mod archive;
 pub mod assets;
 pub mod auth;
 pub mod backends;
 pub mod budget;
+pub mod campaign;
 pub mod closure;
 pub mod config;
 pub mod error;

@@ -196,6 +196,8 @@ async fn the_adoption_rule_runs_on_paired_campaigns_that_actually_ran() {
     }
 
     let config = SearchConfig {
+        archive: None,
+        campaign: None,
         population: "pop-1".to_owned(),
         swarm: vec![swarm_hash.clone()],
         evaluation: HashId::from_sha256([3; 32]),

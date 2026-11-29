@@ -204,6 +204,87 @@ pub struct SearchConfig {
     /// five seconds; without this the loop would run as fast as the provider lets it.
     #[serde(default = "default_generation_interval")]
     pub interval_ms: i64,
+    /// The QD archive this population commits its candidates to.
+    ///
+    /// Absent means the population searches **without** an archive, which is a
+    /// legal state and not a degraded one: the funnel still works, and what is lost
+    /// is the descriptor-space coverage C5 keeps and the router priors C8 reads out
+    /// of it.
+    #[serde(default)]
+    pub archive: Option<ArchiveConfig>,
+    /// The campaign C7 runs this population under.
+    ///
+    /// Absent means the writer runs C6's selection step directly, which is the
+    /// shape M4 fixes: "without a Meta-Optimizer the owner supplies the
+    /// `OptimizerConfig` directly". Present means **C7 drives C6** — the campaign's
+    /// slices *are* generations — so the two are alternatives and never both.
+    #[serde(default)]
+    pub campaign: Option<CampaignConfig>,
+}
+
+/// The archive one population searches under.
+///
+/// Everything that decides *where* a candidate lands is in one hashed
+/// `ArchiveSpec`, because a descriptor that moved while the archive filled would
+/// make cells meaningless and coverage incomparable across generations. The number
+/// of islands is not here: C5 assigns one per seed lineage, so it is derived from
+/// `seeds` rather than configured beside it and then disagreeing with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveConfig {
+    /// The `ArchiveSpec` object, by the address it is stored under. Absent means
+    /// C5's own `default_spec` for the population's level — whose id is still the
+    /// hash of its content, so neither path lets the service invent a descriptor.
+    #[serde(default)]
+    pub spec: Option<HashId>,
+}
+
+/// What a deployment declares about a campaign.
+///
+/// Only the four things the search does not already pin: the rest is derived in
+/// [`crate::campaign::of`], because a campaign that could name its own price table
+/// or its own optimizer template would be accounting a different experiment than
+/// the one that ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignConfig {
+    /// The campaign's id.
+    ///
+    /// **Declared, not derived.** A campaign is not a stored object in this
+    /// workspace — there is no `DomainTag` for one, so nothing can content-address
+    /// it — and an id minted at start-up would make the `campaign_started` and
+    /// `campaign_stopped` events of two runs of the same campaign impossible to
+    /// correlate. The operator pins it, and the log says which campaign a result
+    /// belongs to.
+    pub id: HashId,
+    /// What the campaign is for, recorded in `campaign_started`.
+    pub goal: String,
+    /// The L5 Meta-Optimizer Unit this campaign runs under. A reweighting is a new
+    /// hash and a `campaign_stopped{reason: reweighted}` + `campaign_started` pair,
+    /// never a silent edit.
+    pub meta_optimizer: HashId,
+    /// `mcmc`, `ga`, `qd`, `mcts`, `gepa`, `rl`, or a hashed method config.
+    ///
+    /// `rl` needs a trained policy, and this service holds none, so a campaign
+    /// naming it is **refused** rather than quietly running the bandit and
+    /// reporting the result under a method that did not produce it.
+    #[serde(default = "default_method")]
+    pub method: agent_contracts::campaign::MethodRef,
+    /// What the whole campaign may spend.
+    ///
+    /// Not derived from `SearchConfig::budget_cost`: that is the population's
+    /// ceiling and this is the campaign's, and methods are only ever compared at
+    /// equal campaign cost.
+    pub budget_cost: f64,
+    /// The hard backstop in generations. The plateau test is the normal exit; this
+    /// holds even when the value model is wrong about itself.
+    #[serde(default)]
+    pub max_generations: Option<u32>,
+}
+
+fn default_method() -> agent_contracts::campaign::MethodRef {
+    // MCMC is C7's baseline and the only method it ships with diagnostics.
+    agent_contracts::campaign::MethodRef::Mcmc
 }
 
 fn default_offspring() -> usize {
@@ -843,6 +924,73 @@ pub(crate) mod tests {
             !config.auto_incorporates("prompt_only"),
             "auto-incorporation is off by default for every class"
         );
+    }
+
+    /// The two sections a deployment turns the archive and the campaign on with.
+    ///
+    /// Both are off unless configured, and both are *sections* rather than flags,
+    /// because each one needs things only a deployment knows: a campaign's goal and
+    /// what it may spend, and which hashed `ArchiveSpec` the cells are counted in.
+    #[test]
+    fn a_search_may_declare_an_archive_and_a_campaign() {
+        let hash = HashId::from_sha256([1; 32]);
+        let text = format!(
+            r#"
+            profile = "dev"
+            node = "s1-a"
+            bind = "0.0.0.0:8080"
+            [store]
+            backend = "disk"
+            root = "/srv/store"
+            [control]
+            backend = "disk"
+            dsn = "/srv/control.db"
+            [queue]
+            backend = "in_db"
+            [vector]
+            backend = "in_process"
+            [driver]
+            isolation = "process"
+            [auth]
+            mode = "static_tokens"
+            [search]
+            population = "pop-1"
+            swarm = ["{hash}"]
+            evaluation = "{hash}"
+            price_table = "{hash}"
+            config_ref = "{hash}"
+            gate_policy = "{hash}"
+            seeds = ["{hash}"]
+            [search.archive]
+            [search.campaign]
+            id = "{hash}"
+            goal = "a cheaper assistant at no loss of quality"
+            meta_optimizer = "{hash}"
+            budget_cost = 5.0
+            max_generations = 4
+        "#
+        );
+        let config = Config::from_toml(&text).expect("the sections parse");
+        let search = config.search.expect("a search");
+        let archive = search.archive.expect("an archive");
+        assert!(
+            archive.spec.is_none(),
+            "an empty section means C5's own default spec for the level, whose id is \
+             still the hash of its content"
+        );
+        let campaign = search.campaign.expect("a campaign");
+        assert_eq!(
+            campaign.method,
+            agent_contracts::campaign::MethodRef::Mcmc,
+            "MCMC is C7's baseline and the only method it ships diagnostics for"
+        );
+        assert_eq!(campaign.budget_cost, 5.0);
+        assert_eq!(campaign.max_generations, Some(4));
+
+        // And neither is on by default: a generation spends real money, and so does
+        // a campaign's worth of them.
+        let bare = dev();
+        assert!(bare.search.is_none());
     }
 
     #[test]

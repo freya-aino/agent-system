@@ -199,6 +199,8 @@ async fn world() -> World {
     };
 
     let config = SearchConfig {
+        archive: None,
+        campaign: None,
         population: "pop-1".to_owned(),
         swarm: vec![swarm_hash],
         evaluation: HashId::from_sha256([3; 32]),

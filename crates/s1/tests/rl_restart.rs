@@ -497,6 +497,8 @@ async fn the_writers_campaign_step_persists_what_the_policy_learned() {
     }
 
     let config = agent_s1::config::SearchConfig {
+        archive: None,
+        campaign: None,
         population: "pop-1".to_owned(),
         swarm: vec![swarm_hash.clone()],
         evaluation: HashId::from_sha256([3; 32]),

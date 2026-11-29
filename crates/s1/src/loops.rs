@@ -376,6 +376,17 @@ impl Loops {
         self.method_result.take()
     }
 
+    /// Whether C7 drives this population.
+    ///
+    /// The writer needs the answer *before* it claims a loop: a campaign's slices
+    /// **are** generations, so running the selection step beside a campaign step
+    /// would be two selections over one population — which is the thing the
+    /// single-writer rule exists to prevent. `Coordinator::begin` excludes a loop
+    /// from a second copy of itself, not from the loop that drives it.
+    pub fn has_campaign(&self) -> bool {
+        self.campaign.is_some()
+    }
+
     /// Give this population an archive.
     pub fn with_archive(&mut self, archive: agent_archive::View) {
         self.archive = Some(archive);
@@ -474,6 +485,25 @@ impl Loops {
             // the gate says so by being inconclusive.
             .or_else(|| self.env.defs.keys().next().cloned())
             .ok_or_else(|| S1Error::bad_request("metrics", "the environment names none"))
+    }
+
+    /// The metric an elite is decided on.
+    ///
+    /// **The archive never picks one**, so this does not either: it is the suite's
+    /// own quality floor where the suite declares one, and otherwise the
+    /// environment's quality metric — the same number [`Self::quality`] gives the
+    /// non-inferiority gate, so a cell and a promotion are decided on one metric
+    /// rather than two.
+    fn archive_metric(&self) -> Result<agent_contracts::types::MetricRef> {
+        match self.env.suite.constraints.quality_floor.first() {
+            Some(floor) => Ok(floor.metric.clone()),
+            None => self.quality(),
+        }
+    }
+
+    /// Whether this population has an archive to commit to.
+    pub fn has_archive(&self) -> bool {
+        self.archive.is_some()
     }
 
     /// Whether the candidate is larger than the incumbent, which is part of how a
@@ -827,9 +857,16 @@ impl crate::plugins::MetaOptimizer for Loops {
         };
         let suite = agent_metrics::def::suite_ref(&self.env.suite)
             .map_err(|e| S1Error::bad_request("metrics", e.to_string()))?;
-        // The plateau window twice over, which is C7's own default: enough slices
-        // that a plateau can be seen before the budget is gone.
-        let plan = agent_meta_optimizer::campaign::Plan::new(PLATEAU_WINDOW);
+        // The **campaign's own** plateau window, twice over: enough slices that a
+        // plateau can be seen before the budget is gone. Read off the policy rather
+        // than taken from a constant here, because a plan cut to a window the
+        // campaign does not declare would watch for a plateau over a different
+        // number of slices than the stop test applies.
+        let window = match campaign.stop.plateau.window {
+            0 => PLATEAU_WINDOW,
+            declared => declared,
+        };
+        let plan = agent_meta_optimizer::campaign::Plan::new(window);
         let weights = agent_meta_optimizer::reward::Weights::default();
         self.campaign_events.clear();
         // The method the campaign names, as something that can choose. Taken out of
@@ -890,8 +927,17 @@ impl crate::plugins::MetaOptimizer for Loops {
         // of the log sees both the decision and the work it caused.
         let mut events = std::mem::take(&mut self.campaign_events);
         for event in outcome.events {
+            // Through the forwarding table like every other plug-in's event, so a
+            // kind S1 has no rule for is an error rather than something appended
+            // because C7 happened to spell it as a `&'static str`.
+            let kind = crate::plugins::kind_str(event.kind()).ok_or_else(|| {
+                S1Error::bad_request(
+                    "event.kind",
+                    format!("{} is not a kind S1 forwards for a plug-in", event.kind()),
+                )
+            })?;
             events.push(Draft {
-                kind: event.kind(),
+                kind,
                 // A campaign event is about the campaign, not about a Unit. Where
                 // it names no campaign — a sentinel result, a budget exhaustion —
                 // the campaign's own id is the subject, because a reader filtering
@@ -940,6 +986,22 @@ impl crate::plugins::Archive for Loops {
 
     /// Place this generation's evaluated candidates in the archive. **Lease holder
     /// only**: it replaces elites, which is a decision about the population.
+    ///
+    /// Three things this is careful about:
+    ///
+    /// * **Registration alone places nothing.** `register` puts a Unit in a cell as
+    ///   `unscored`, and an unscored entry never takes a cell. The placement that
+    ///   matters is `update_fitness`, which runs C5's dominance test with the
+    ///   spec's margin and dwell — so the path here is C5's own
+    ///   [`agent_archive::rebuild::apply`], which is the same path a rebuild takes.
+    ///   Live registration and replay going through one function is the only way
+    ///   the two can be guaranteed to agree.
+    /// * **The events are C5's**, not a shape assembled here: a mutating call
+    ///   returns the events it implies and the lease holder appends them, which is
+    ///   what keeps the view a projection of the log rather than of itself.
+    /// * **The metric is the suite's.** C5 never picks one, and neither does this:
+    ///   it is the suite's quality floor where one is declared, and otherwise the
+    ///   environment's own quality metric.
     fn archive_commit(&mut self, shard: &ShardId) -> Result<Produced> {
         if &self.fence.shard != shard {
             return Err(S1Error::Fenced {
@@ -947,8 +1009,33 @@ impl crate::plugins::Archive for Loops {
                 epoch: self.fence.epoch,
             });
         }
+        if self.archive.is_none() {
+            return Err(S1Error::bad_request(
+                "archive",
+                "this population has no archive spec",
+            ));
+        }
+        // The Arc is cloned so the environment can be borrowed while the archive is
+        // borrowed mutably: both are fields of `self`, and the metric, the
+        // definition and the test all live in the environment.
+        let env = Arc::clone(&self.env);
+        let metric = self.archive_metric()?;
+        let def = env.defs.get(&metric).ok_or_else(|| {
+            S1Error::bad_request(
+                "metrics",
+                format!("{metric} has no definition in this environment"),
+            )
+        })?;
+        let selection = agent_archive::view::Selection {
+            metric: &metric,
+            def,
+            test: &env.suite.constraints.test,
+            // The bootstrap's seed, so a dominance decision is reproducible from
+            // the suite's own variant rather than from a number chosen per call.
+            seed: self.variant().seed as u64,
+        };
         let members: Vec<HashId> = members_of(&self.state);
-        let evaluation = self.env.evaluation.clone();
+        let evaluation = env.evaluation.clone();
         let mut events = vec![];
         for member in members {
             // Only what has actually been measured: registering an unscored member
@@ -959,19 +1046,21 @@ impl crate::plugins::Archive for Loops {
             let Some(unit) = Resolver::unit(&self.registry, &member).cloned() else {
                 continue;
             };
-            let evidence = archive_evidence(&record, &self.env.defs);
-            let archive = self.archive.as_mut().ok_or_else(|| {
-                S1Error::bad_request("archive", "this population has no archive spec")
-            })?;
-            match archive.register(&unit, &evidence, &self.registry) {
-                Ok(entry) => events.push(Draft {
-                    kind: "elite_replaced",
-                    subject: member.clone(),
-                    data: serde_json::to_value(&entry).unwrap_or(serde_json::Value::Null),
-                    // The evaluation the placement rests on: a cell taken on
-                    // evidence nobody can find again is a cell nobody can audit.
-                    evidence: vec![evaluation.clone()],
-                }),
+            let evidence = archive_evidence(&record, &env.defs);
+            let archive = self.archive.as_mut().expect("checked above");
+            let committed = agent_archive::rebuild::Replayed::Committed {
+                unit: &unit,
+                evidence,
+                record: Some(&record),
+            };
+            match agent_archive::rebuild::apply(archive, &committed, selection, &self.registry) {
+                Ok(produced) => {
+                    for event in produced {
+                        // The evaluation the placement rests on: a cell taken on
+                        // evidence nobody can find again is a cell nobody can audit.
+                        events.push(crate::archive::draft_of(&event, vec![evaluation.clone()])?);
+                    }
+                }
                 // A candidate the archive will not place is not a failure of the
                 // generation: its descriptor may be outside the spec's space, which
                 // the spec decides and this does not override.
@@ -980,6 +1069,9 @@ impl crate::plugins::Archive for Loops {
                 }
             }
         }
+        // The generation boundary, because dwell and migration cadence are counted
+        // in generations: a view never told one ended would make every incumbent
+        // eternally young and so unchallengeable.
         if let Some(archive) = self.archive.as_mut() {
             archive.end_generation();
         }

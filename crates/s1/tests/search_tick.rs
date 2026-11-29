@@ -128,6 +128,8 @@ async fn the_writers_loop_runs_a_generation_and_the_log_records_it() {
         offspring: 2,
         budget_cost: 100.0,
         interval_ms: 0,
+        archive: None,
+        campaign: None,
     };
 
     // ---- exactly what the binary's `open_search` does ----
@@ -400,6 +402,8 @@ async fn a_candidate_with_no_live_evidence_is_inconclusive_not_refused() {
         offspring: 2,
         budget_cost: 100.0,
         interval_ms: 0,
+        archive: None,
+        campaign: None,
     };
     let mut loops = Loops::new(
         Arc::new(env),
