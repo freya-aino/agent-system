@@ -283,12 +283,15 @@ pub struct AdmittedCall {
 
 /// The published surface: every path, its method, and the route it must parse to.
 ///
-/// **A list of values, so the compiler cannot prove it complete.** What *is* proven
-/// is that every entry here parses to the route it claims
-/// (`every_documented_path_is_one_the_router_serves`) — which is the direction that
+/// **A list of values, so the compiler cannot prove it complete** — but both
+/// directions are now tested. Every entry here parses to the route it claims
+/// (`every_documented_path_is_one_the_router_serves`), which is the direction that
 /// was wrong: five paths were advertised in a colon form `Route::parse` cannot
-/// match. A route served and *omitted* here is still only caught by review, because
-/// nothing can enumerate the variants `Route::parse` produces.
+/// match. And every route the router answers appears here
+/// (`the_document_covers_exactly_the_routes_the_router_serves`), which is the
+/// direction that let three served routes go unadvertised: `Route::parse` is a pure
+/// function of the method and the path's segments, so that test enumerates its
+/// routes by probing it rather than by trusting a second hand-written list.
 pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
     vec![
         ("get", "/healthz", Route::Health),
@@ -656,6 +659,88 @@ mod tests {
                 std::mem::discriminant(&route),
                 "the document advertises {method} {path}, which the router parses as \
                  {parsed:?} rather than {route:?}"
+            );
+        }
+    }
+
+    /// **The other direction, which nothing could check before.** The forward test
+    /// above proves every documented path is reachable; it cannot notice a route
+    /// the service serves and the document omits, which is how `GET /openapi.json`,
+    /// the drain route and `POST /policy/auto-incorporate` went unadvertised.
+    ///
+    /// `Route::parse` is a pure function of the method and the path's segments, so
+    /// its routes can be *enumerated* rather than listed by hand: take every
+    /// segment-shaped string literal in this file — which is where a route's
+    /// literal segments are written, so a new route brings its own vocabulary with
+    /// it — cross it with the methods and the path depths the router matches on,
+    /// and collect the routes that come back. Anything the router answers and the
+    /// table omits fails here.
+    #[test]
+    fn the_document_covers_exactly_the_routes_the_router_serves() {
+        use std::collections::{BTreeSet, HashMap};
+        use std::mem::{Discriminant, discriminant};
+
+        let source = include_str!("api.rs");
+        let vocabulary: BTreeSet<&str> = source
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|literal| {
+                !literal.is_empty()
+                    && literal.len() <= 32
+                    && literal
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+            })
+            // `{id}` and friends stand for any segment, and the router treats them
+            // as opaque, so one placeholder covers every value a caller could send.
+            .chain(["x"])
+            .collect();
+        let vocabulary: Vec<&str> = vocabulary.into_iter().collect();
+
+        let mut served: HashMap<Discriminant<Route>, String> = HashMap::new();
+        let mut record = |method: &str, path: &str| {
+            let route = Route::parse(method, path);
+            if matches!(route, Route::NotFound | Route::Asset(_)) {
+                return;
+            }
+            served
+                .entry(discriminant(&route))
+                .or_insert_with(|| format!("{method} {path}"));
+        };
+        for method in ["GET", "POST", "PUT", "DELETE", "PATCH"] {
+            record(method, "/");
+            for a in &vocabulary {
+                record(method, &format!("/{a}"));
+                for b in &vocabulary {
+                    record(method, &format!("/{a}/{b}"));
+                    for c in &vocabulary {
+                        record(method, &format!("/{a}/{b}/{c}"));
+                    }
+                }
+            }
+        }
+
+        let documented: HashMap<Discriminant<Route>, String> = routes()
+            .into_iter()
+            .map(|(method, path, route)| {
+                (
+                    discriminant(&route),
+                    format!("{} {path}", method.to_uppercase()),
+                )
+            })
+            .collect();
+
+        for (route, example) in &served {
+            assert!(
+                documented.contains_key(route),
+                "the router serves {example}, which the document does not advertise"
+            );
+        }
+        for (route, entry) in &documented {
+            assert!(
+                served.contains_key(route),
+                "the document advertises {entry}, which no request reaches"
             );
         }
     }
