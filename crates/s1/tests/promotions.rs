@@ -378,14 +378,26 @@ async fn a_proposed_candidate_is_gated_served_and_decided() {
     // The effect panel and the "blocked by" line: the two fields the view asks for
     // and the API used to omit, so neither could render.
     let effect = served["effect"].as_array().expect("effect is a list");
-    assert!(
-        !effect.is_empty(),
-        "a reviewer sees what each required gate measured: {served:?}"
+    assert_eq!(
+        effect.len(),
+        policy.gates_for(ChangeClass::CohortAdmission).len(),
+        "one row per gate the class requires — including the ones nothing has run, \
+         because those are the reason it is blocked: {effect:?}"
     );
     for gate in effect {
         assert!(gate["gate"].is_string(), "{gate:?}");
-        assert!(gate["result"].is_string(), "{gate:?}");
+        assert!(
+            gate["result"].is_string() || gate["result"].is_null(),
+            "a gate has a verdict or has not run, and says which: {gate:?}"
+        );
     }
+    assert!(
+        effect
+            .iter()
+            .any(|g| g["result"].as_str() == Some("inconclusive") || g["result"].is_null()),
+        "a fresh candidate has at least one gate that has not finished judging it, \
+         which is what makes the verdict inconclusive: {effect:?}"
+    );
     let blocked = served["blocked_by"]
         .as_array()
         .expect("blocked_by is a list");
@@ -593,4 +605,58 @@ async fn a_proposal_under_another_policy_is_not_queued() {
         NOW,
     );
     assert_eq!(service.promotions.pending().len(), 1);
+}
+
+/// A proposal nothing has gated yet lists **every gate its class requires**, each
+/// with no verdict.
+///
+/// This is what a reviewer needs to see: not an empty panel, but the four gates the
+/// candidate is waiting on. The queue holds a proposal whose gating failed — the
+/// gates are a read and a read can fail — and that proposal is still a proposal.
+#[tokio::test]
+async fn an_ungated_proposal_still_names_the_gates_it_is_waiting_on() {
+    let World {
+        store: _store,
+        mut loops,
+        policy,
+        candidate,
+    } = world().await;
+    let mut service = service_with_an_approver(policy.clone());
+    let unit = Resolver::unit(loops.registry(), &candidate)
+        .expect("the candidate")
+        .clone();
+
+    // Queued, and deliberately not judged.
+    for (proposal, provenance) in loops.proposals(&[proposed(&candidate, &unit, &policy.id)], NOW) {
+        service.promotions.enqueue(proposal, provenance);
+    }
+    assert_eq!(service.promotions.pending().len(), 1);
+
+    let response = service.handle("GET", "/promotions", Some("t-app"), &json!({}), NOW);
+    let served = response.body["pending"][0].clone();
+    let effect = served["effect"]
+        .as_array()
+        .expect("effect is a list")
+        .clone();
+    let required = policy.gates_for(ChangeClass::CohortAdmission);
+    assert_eq!(
+        effect.len(),
+        required.len(),
+        "every required gate is named even though none has run: {effect:?}"
+    );
+    for (row, gate) in effect.iter().zip(required) {
+        assert_eq!(row["gate"], json!(gate.as_str()));
+        assert!(
+            row["result"].is_null(),
+            "a gate nothing ran has no verdict, and does not borrow one: {row:?}"
+        );
+        assert!(row["n"].is_null(), "and no evidence either: {row:?}");
+    }
+    assert!(
+        !served["blocked_by"]
+            .as_array()
+            .expect("blocked_by")
+            .is_empty(),
+        "and it is blocked, which is what those empty rows explain"
+    );
 }
