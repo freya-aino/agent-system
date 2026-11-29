@@ -263,7 +263,7 @@ fn matches_filter(
     }
     if let Some(predicates) = &filter.data {
         for p in predicates {
-            if !matches_predicate(&event.data, &event.kind, p) {
+            if !matches_data_predicate(&event.data, &event.kind, p) {
                 return false;
             }
         }
@@ -271,9 +271,15 @@ fn matches_filter(
     true
 }
 
+/// Whether one `data` predicate holds of an event's `data`.
+///
 /// Only the kind's declared indexed field is accepted; anything else cannot match,
 /// because no backend is asked to evaluate a path it never indexed.
-fn matches_predicate(data: &Value, kind: &str, p: &DataPredicate) -> bool {
+///
+/// Public because it is the *definition* of what a `data` predicate means, and S1's
+/// recent-event window answers the same filters over the same events. Two copies of
+/// this would be two query languages that agreed until they did not.
+pub fn matches_data_predicate(data: &Value, kind: &str, p: &DataPredicate) -> bool {
     if agent_contracts::store::indexed_field(kind) != Some(p.path.as_str()) {
         return false;
     }

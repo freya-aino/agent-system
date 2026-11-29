@@ -17,8 +17,9 @@
 
 use std::collections::VecDeque;
 
-use agent_contracts::store::EventFilter;
+use agent_contracts::store::{DataOp, DataPredicate, EventFilter, SeqRange, TsRange};
 use agent_contracts::trace_event::{Actor, Event};
+use agent_contracts::types::Timestamp;
 use serde_json::{Value, json};
 
 /// How many recent events the ring holds per node. A few minutes of a busy shard,
@@ -149,9 +150,14 @@ impl Feed {
     }
 }
 
-/// Whether a line matches a filter. Only the predicates a dashboard uses: kind,
-/// subject, actor and shard. A filter this feed cannot honour is a query for the
-/// store, and [`unsupported`] says which.
+/// Whether a line matches a filter.
+///
+/// Everything the ring itself can answer: kind, subject, actor, experiment, the
+/// `seq` and `ts` ranges, and the `data` predicates — the last through C4's own
+/// [`agent_store::query::matches_data_predicate`], so "what a `data` predicate
+/// means" has one definition and the window cannot answer a filter differently
+/// from the store. A filter this feed cannot honour is a query for the store, and
+/// [`unsupported`] says which.
 pub fn matches(line: &Line, filter: &EventFilter) -> bool {
     if let Some(kinds) = &filter.kind
         && !kinds.iter().any(|k| k == &line.kind)
@@ -173,27 +179,44 @@ pub fn matches(line: &Line, filter: &EventFilter) -> bool {
     {
         return false;
     }
+    // A line carries the event's own shard sequence, which is what `seq` ranges
+    // over. Not the feed cursor: a cursor spans shards and is the feed's own
+    // numbering, and `since` is how a caller pages by it.
+    if let Some(range) = &filter.seq
+        && (range.from.is_some_and(|f| line.seq < f) || range.to.is_some_and(|t| line.seq > t))
+    {
+        return false;
+    }
+    if let Some(range) = &filter.ts
+        && (range.from.is_some_and(|f| line.ts < f) || range.to.is_some_and(|t| line.ts > t))
+    {
+        return false;
+    }
+    if let Some(predicates) = &filter.data
+        && !predicates.iter().all(|predicate| {
+            agent_store::query::matches_data_predicate(&line.data, &line.kind, predicate)
+        })
+    {
+        return false;
+    }
     true
 }
 
 /// The filter fields this feed cannot answer, named rather than ignored.
 ///
-/// `lineage_of` expands to a genealogy closure and `data` predicates index the
-/// store: both are reads the store does properly, and answering them approximately
-/// here would give a dashboard a subtly wrong set.
+/// One is left: `lineage_of` expands to the genealogy closure of a Unit, which is a
+/// recursive read of C4's graph index. The window holds events, not genealogy, and
+/// the handler that serves `/events` is sync and holds no store — so answering it
+/// here would mean guessing at a subject set, and a dashboard shown a subtly wrong
+/// lineage is worse served than one told to ask the store.
+///
+/// `seq`, `ts` and `data` used to be here too, and should not have been: every one
+/// of them is a predicate over fields a [`Line`] already carries, and the window
+/// now evaluates them — `data` through the store's own definition.
 pub fn unsupported(filter: &EventFilter) -> Vec<&'static str> {
     let mut missing = vec![];
     if filter.lineage_of.is_some() {
         missing.push("lineage_of");
-    }
-    if filter.data.is_some() {
-        missing.push("data");
-    }
-    if filter.seq.is_some() {
-        missing.push("seq");
-    }
-    if filter.ts.is_some() {
-        missing.push("ts");
     }
     missing
 }
@@ -230,11 +253,73 @@ pub fn filter_from_query(query: &str) -> (EventFilter, Vec<String>) {
                 filter.subject = Some(subjects);
             }
             "experiment" => filter.experiment = Some(value),
+            "seq" => match range(&value, str::parse::<u64>) {
+                Some((from, to)) => filter.seq = Some(SeqRange { from, to }),
+                None => ignored.push(key.to_owned()),
+            },
+            "ts" => match range(&value, str::parse::<Timestamp>) {
+                Some((from, to)) => filter.ts = Some(TsRange { from, to }),
+                None => ignored.push(key.to_owned()),
+            },
+            // Repeated, and conjunctive: every predicate has to hold, which is what
+            // the store does with a list of them.
+            "data" => match predicate(&value) {
+                Some(predicate) => filter.data.get_or_insert_default().push(predicate),
+                None => ignored.push(key.to_owned()),
+            },
             "since" | "limit" => {}
             other => ignored.push(other.to_owned()),
         }
     }
     (filter, ignored)
+}
+
+/// `from..to`, either end optional: `10..20`, `10..`, `..20`. Rejected rather than
+/// half-read, because a range silently read as unbounded is a filter the caller
+/// thinks they applied.
+fn range<T, E>(
+    value: &str,
+    parse: fn(&str) -> std::result::Result<T, E>,
+) -> Option<(Option<T>, Option<T>)> {
+    let (from, to) = value.split_once("..")?;
+    let end = |text: &str| match text {
+        "" => Some(None),
+        text => parse(text).ok().map(Some),
+    };
+    Some((end(from)?, end(to)?))
+}
+
+/// `path:op:value`, for example `scope:eq:global`. `path` and `op` hold no colons
+/// and a value may (a `HashId` does), so the split is on the first two only.
+///
+/// The accepted paths are the ones the event kind declares indexed — the store
+/// refuses any other, and this window answers the same predicates through the same
+/// function, so a path it never indexed matches nothing here either.
+fn predicate(value: &str) -> Option<DataPredicate> {
+    let mut parts = value.splitn(3, ':');
+    let path = parts.next()?.to_owned();
+    let op = match parts.next()? {
+        "eq" => DataOp::Eq,
+        "in" => DataOp::In,
+        "gte" => DataOp::Gte,
+        "lte" => DataOp::Lte,
+        _ => return None,
+    };
+    let text = parts.next()?;
+    if path.is_empty() || text.is_empty() {
+        return None;
+    }
+    // A number stays a number: `gte`/`lte` compare numerically when both sides are
+    // numeric and fall back to the string order otherwise, which is the index's.
+    let scalar = |text: &str| match text.parse::<f64>() {
+        Ok(number) => json!(number),
+        Err(_) => json!(text),
+    };
+    let value = match op {
+        DataOp::In => Value::Array(text.split(',').map(scalar).collect()),
+        _ => scalar(text),
+    };
+    Some(DataPredicate { path, op, value })
 }
 
 /// One SSE frame. Written out here because the format is three lines and a crate
@@ -342,17 +427,71 @@ mod tests {
         assert!(feed.query(0, &nobody, 10).lines.is_empty());
     }
 
+    /// `seq`, `ts` and `data` were reported unhonoured, and every one of them is a
+    /// predicate over a field a [`Line`] already carries. A caller who filtered by
+    /// them got the unfiltered window back with a note.
+    #[test]
+    fn the_seq_ts_and_data_filters_are_honoured_over_the_window() {
+        let mut feed = Feed::new();
+        feed.record(&event("kill_switch", 1, 1, json!({"scope": "global"})));
+        feed.record(&event("kill_switch", 2, 2, json!({"scope": "pop-1"})));
+        feed.record(&event("kill_switch", 3, 3, json!({"scope": "global"})));
+
+        let (seq, ignored) = filter_from_query("seq=2..3");
+        assert!(ignored.is_empty());
+        let lines = feed.query(0, &seq, 10).lines;
+        assert_eq!(
+            lines.iter().map(|l| l.seq).collect::<Vec<_>>(),
+            vec![2, 3],
+            "the range is over the event's own sequence"
+        );
+        let (open_ended, _) = filter_from_query("seq=3..");
+        assert_eq!(feed.query(0, &open_ended, 10).lines.len(), 1);
+
+        // `ts` is 1_000 + seq in this fixture.
+        let (ts, _) = filter_from_query("ts=..1002");
+        assert_eq!(feed.query(0, &ts, 10).lines.len(), 2);
+
+        // `scope` is what `kill_switch` declares indexed, so the predicate is one
+        // the store would accept too.
+        let (data, _) = filter_from_query("data=scope:eq:global");
+        assert_eq!(feed.query(0, &data, 10).lines.len(), 2);
+        let (any_of, _) = filter_from_query("data=scope:in:pop-1,pop-2");
+        assert_eq!(feed.query(0, &any_of, 10).lines.len(), 1);
+
+        // A path the kind never declared indexed matches nothing, which is the
+        // store's rule and not a second one invented here.
+        let (unindexed, _) = filter_from_query("data=marker:eq:global");
+        assert!(feed.query(0, &unindexed, 10).lines.is_empty());
+
+        // Conjunctive, and narrowing: both predicates hold or the line is out.
+        let (both, _) = filter_from_query("seq=1..2&data=scope:eq:global");
+        assert_eq!(feed.query(0, &both, 10).lines.len(), 1);
+
+        // A malformed range is reported, not read as unbounded.
+        let (broken, ignored) = filter_from_query("seq=two..three");
+        assert!(broken.seq.is_none());
+        assert_eq!(ignored, vec!["seq".to_owned()]);
+        let (broken, ignored) = filter_from_query("data=scope:like:global");
+        assert!(broken.data.is_none());
+        assert_eq!(ignored, vec!["data".to_owned()]);
+    }
+
     #[test]
     fn a_filter_this_feed_cannot_answer_is_named_rather_than_ignored() {
         let mut filter = filter_from_query("").0;
         filter.lineage_of = Some(HashId::from_sha256([1; 32]));
-        filter.data = Some(vec![]);
-        let missing = unsupported(&filter);
-        assert!(missing.contains(&"lineage_of"));
-        assert!(
-            missing.contains(&"data"),
-            "answering it approximately would give a subtly wrong set"
+        assert_eq!(
+            unsupported(&filter),
+            vec!["lineage_of"],
+            "the genealogy closure is a recursive read of the graph index, and a \
+             guess at the subject set would be a subtly wrong lineage"
         );
+
+        // The three that are no longer among them.
+        let (honoured, ignored) = filter_from_query("seq=1..2&ts=0..9&data=scope:eq:global");
+        assert!(ignored.is_empty());
+        assert!(unsupported(&honoured).is_empty());
 
         // And an unknown query parameter is reported too.
         let (_, ignored) = filter_from_query("kind=committed&weird=1");
