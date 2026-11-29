@@ -7,7 +7,6 @@
   // says the proposal is blocked — never because of a role guess, since the refusal
   // is more informative than a greyed-out button.
   import Fetch from '../lib/Fetch.svelte'
-  import Distribution from '../lib/Distribution.svelte'
   import { promotions, approve, reject, short } from '../lib/api.js'
 
   let note = ''
@@ -23,9 +22,13 @@
         ok: true,
         text:
           which === 'approve'
-            ? result.build
+            ? // `build_requested` is what the service answers. This read
+              // `result.build`, which no response carries, so every approval —
+              // including one that queued a build — reported itself as still
+              // blocked, by a list that was usually empty.
+              result.build_requested
               ? 'approved; a build has been queued'
-              : `approved; still blocked by: ${(result.blocked_by || []).join(', ')}`
+              : `approved; still blocked by: ${(result.blocked_by || []).join(', ') || 'nothing this response named'}`
             : 'rejected',
       }
       note = ''
@@ -70,11 +73,42 @@
           <dd>{entry.decisions}</dd>
         </dl>
 
-        {#if entry.effect}
-          <p>
-            effect against the incumbent:
-            <Distribution distribution={entry.effect} label="paired effect size" />
-          </p>
+        <!-- What each required gate measured. One row per gate, because the
+             judgement is per gate: a single number for "the effect" would hide
+             which gate the candidate is actually stuck on. `statistic` against
+             `threshold` is the comparison the gate made, and `n` is the evidence
+             under it — a gate with no `n` has not measured anything yet, which is
+             what `inconclusive` means and is said rather than drawn.
+
+             A row with no verdict is a gate the class requires and nothing has
+             run. It is listed, because it is the reason the candidate is blocked:
+             a panel showing only the gates that answered would show four passes
+             next to a "blocked by" line nobody could reconcile with them. -->
+        {#if entry.effect && entry.effect.length}
+          <table class="effect">
+            <thead>
+              <tr><th>gate</th><th>verdict</th><th>measured</th><th>against</th><th>evidence</th></tr>
+            </thead>
+            <tbody>
+              {#each entry.effect as gate}
+                <tr>
+                  <td><code>{gate.gate}</code></td>
+                  <td class={gate.result ?? 'muted'}>{gate.result ?? 'not run'}</td>
+                  <td class="num">{gate.statistic == null ? '—' : gate.statistic.toFixed(3)}</td>
+                  <td class="num">{gate.threshold == null ? '—' : gate.threshold.toFixed(3)}</td>
+                  <td>
+                    {#if gate.n == null}
+                      <span class="muted">no evidence</span>
+                    {:else}
+                      <span class="num" class:thin={gate.n < 20}>n={gate.n}</span>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {:else}
+          <p class="muted">No gate has judged this candidate yet.</p>
         {/if}
 
         {#if entry.blocked_by && entry.blocked_by.length}
@@ -126,6 +160,43 @@
   }
   .blocked {
     color: var(--warn);
+  }
+  table.effect {
+    border-collapse: collapse;
+    margin: 0.75rem 0;
+    font-size: 0.95em;
+  }
+  table.effect th,
+  table.effect td {
+    text-align: left;
+    padding: 0.15rem 0.9rem 0.15rem 0;
+  }
+  table.effect th {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .pass {
+    color: var(--ok);
+  }
+  .fail {
+    color: var(--bad);
+  }
+  /* Inconclusive is not a failure: a gate with too little evidence has not
+     refused the candidate, it has not finished judging it. */
+  .inconclusive {
+    color: var(--warn);
+  }
+  /* Few replicates are marked, because the reader's confidence should track the
+     evidence rather than the rendering. */
+  .thin {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .muted {
+    color: var(--muted);
   }
   .actions {
     display: flex;

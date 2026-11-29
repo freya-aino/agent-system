@@ -562,23 +562,28 @@ impl Service {
                         .as_ref()
                         .map(|e| e.blocked_by.clone())
                         .unwrap_or_default(),
-                    // The paired effect each required gate measured, with the `n`
-                    // it rests on: a reviewer deciding on a mean with no `n` is
-                    // deciding on nothing.
+                    // What each required gate measured, with the `n` it rests on: a
+                    // reviewer deciding on a statistic with no `n` is deciding on
+                    // nothing.
+                    //
+                    // **One row per gate the class requires, including the ones
+                    // nothing has run** — `result: null` for those. Listing only
+                    // the gates that produced a result hid the gates that did not,
+                    // which are exactly the reason the verdict is inconclusive: a
+                    // reviewer saw four rows that all passed and a "blocked by" line
+                    // they could not reconcile with them.
                     "effect": explanation
                         .as_ref()
                         .map(|e| {
                             e.gates
                                 .iter()
-                                .filter_map(|(gate, result)| {
-                                    result.as_ref().map(|r| {
-                                        json!({
-                                            "gate": gate.as_str(),
-                                            "result": r.result,
-                                            "statistic": r.statistic,
-                                            "threshold": r.threshold,
-                                            "n": r.n,
-                                        })
+                                .map(|(gate, result)| {
+                                    json!({
+                                        "gate": gate.as_str(),
+                                        "result": result.as_ref().map(|r| r.result),
+                                        "statistic": result.as_ref().and_then(|r| r.statistic),
+                                        "threshold": result.as_ref().and_then(|r| r.threshold),
+                                        "n": result.as_ref().and_then(|r| r.n),
                                     })
                                 })
                                 .collect::<Vec<_>>()
