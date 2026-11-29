@@ -300,6 +300,17 @@ impl Loops {
         self.campaign = Some(campaign);
     }
 
+    /// Whether C7 drives this population.
+    ///
+    /// The writer needs the answer *before* it claims a loop: a campaign's slices
+    /// **are** generations, so running the selection step beside a campaign step
+    /// would be two selections over one population — which is the thing the
+    /// single-writer rule exists to prevent. `Coordinator::begin` excludes a loop
+    /// from a second copy of itself, not from the loop that drives it.
+    pub fn has_campaign(&self) -> bool {
+        self.campaign.is_some()
+    }
+
     /// Give this population an archive.
     pub fn with_archive(&mut self, archive: agent_archive::View) {
         self.archive = Some(archive);
@@ -755,17 +766,38 @@ impl crate::plugins::MetaOptimizer for Loops {
         };
         let suite = agent_metrics::def::suite_ref(&self.env.suite)
             .map_err(|e| S1Error::bad_request("metrics", e.to_string()))?;
-        // The plateau window twice over, which is C7's own default: enough slices
-        // that a plateau can be seen before the budget is gone.
-        let plan = agent_meta_optimizer::campaign::Plan::new(PLATEAU_WINDOW);
+        // The **campaign's own** plateau window, twice over: enough slices that a
+        // plateau can be seen before the budget is gone. Read off the policy rather
+        // than taken from a constant here, because a plan cut to a window the
+        // campaign does not declare would watch for a plateau over a different
+        // number of slices than the stop test applies.
+        let window = match campaign.stop.plateau.window {
+            0 => PLATEAU_WINDOW,
+            declared => declared,
+        };
+        let plan = agent_meta_optimizer::campaign::Plan::new(window);
         let weights = agent_meta_optimizer::reward::Weights::default();
+        // The method the campaign names. `run_campaign` would run the bandit for
+        // every method including `rl`, which is how a campaign could report a
+        // result under a method that did not produce it; `method_for` refuses `rl`
+        // without a trained policy, and this service holds none.
+        let mut method = match agent_meta_optimizer::campaign::method_for(&campaign.method, None) {
+            Ok(method) => method,
+            Err(error) => {
+                // Restored before returning: a campaign dropped on a refusal would
+                // make the next step report "no campaign configured".
+                self.campaign = Some(campaign);
+                return Err(S1Error::bad_request("campaign.method", error.to_string()));
+            }
+        };
         self.campaign_events.clear();
-        let outcome = agent_meta_optimizer::campaign::run_campaign(
+        let outcome = agent_meta_optimizer::campaign::run_campaign_with(
             campaign.clone(),
             weights,
             &suite,
             &plan,
             self,
+            method.as_mut(),
         );
         // Restored however it ended: a campaign dropped because a slice failed
         // would make the next step report "no campaign configured".
@@ -779,8 +811,17 @@ impl crate::plugins::MetaOptimizer for Loops {
         // of the log sees both the decision and the work it caused.
         let mut events = std::mem::take(&mut self.campaign_events);
         for event in outcome.events {
+            // Through the forwarding table like every other plug-in's event, so a
+            // kind S1 has no rule for is an error rather than something appended
+            // because C7 happened to spell it as a `&'static str`.
+            let kind = crate::plugins::kind_str(event.kind()).ok_or_else(|| {
+                S1Error::bad_request(
+                    "event.kind",
+                    format!("{} is not a kind S1 forwards for a plug-in", event.kind()),
+                )
+            })?;
             events.push(Draft {
-                kind: event.kind(),
+                kind,
                 // A campaign event is about the campaign, not about a Unit. Where
                 // it names no campaign — a sentinel result, a budget exhaustion —
                 // the campaign's own id is the subject, because a reader filtering

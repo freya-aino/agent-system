@@ -57,6 +57,7 @@ pub mod assets;
 pub mod auth;
 pub mod backends;
 pub mod budget;
+pub mod campaign;
 pub mod closure;
 pub mod config;
 pub mod error;

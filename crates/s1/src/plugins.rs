@@ -130,6 +130,10 @@ pub const FORWARDED_KINDS: &[&str] = &[
     "elite_replaced",
     "campaign_started",
     "campaign_stopped",
+    // C7 produces one when a campaign's budget runs out mid-plan. The writer
+    // appends the same kind for a refused job reservation; a plug-in's is the
+    // campaign's own account, and both are the same fact about a budget.
+    "budget_exhausted",
     "baseline_result",
     "surrogate_used",
     "sentinel_result",

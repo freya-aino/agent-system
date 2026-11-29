@@ -143,6 +143,7 @@ async fn fixture(archive: Option<ArchiveConfig>) -> Fixture {
         budget_cost: 100.0,
         interval_ms: 0,
         archive,
+        campaign: None,
     };
 
     let env = Environment::load_variations(
