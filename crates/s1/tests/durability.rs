@@ -118,6 +118,59 @@ async fn the_read_models_are_rebuilt_from_the_log_after_a_restart() {
     assert_eq!(service.projections.kind_counts().get("committed"), Some(&1));
 }
 
+/// The projections are folded on the path a running service takes, not only by a
+/// test that calls `apply_event` itself.
+///
+/// `Projections::apply_event` had no production caller: the service appended, and
+/// the counters it serves — `kind_counts` and `operator_failure_rate` — stayed empty
+/// for the life of the process. What closed it is that the writer reads its own
+/// batch back and folds *that* through `Service::replay`, which is the same call
+/// start-up makes, so this test appends through the writer and asks the counters.
+#[tokio::test]
+async fn the_counters_are_folded_from_the_batch_the_writer_appended() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let shard: ShardId = SHARD.to_owned();
+    let store = store_at(dir.path());
+    let fence = store
+        .lease(Zone::Inbound, &shard, 30_000)
+        .await
+        .expect("the lease");
+    let mut log = StoreLog::new(Arc::clone(&store));
+    let mut writer = Writer::new(shard.clone(), "s1-a");
+
+    let outcome = |kind: &'static str, byte: u8| Draft {
+        kind: "experiment_outcome",
+        subject: HashId::from_sha256([byte; 32]),
+        data: json!({"operator": "mutate_prompt", "kind": kind}),
+        evidence: vec![],
+    };
+    let drafts = [outcome("ok", 1), outcome("error", 2), outcome("error", 3)];
+    let head = writer
+        .append(&drafts, &mut log, &fence)
+        .await
+        .expect("the append");
+
+    // Exactly what the tick does: read the batch back, fold the events.
+    let mut service = Service::new(Config::dev(dir.path().to_path_buf()));
+    let first = head - drafts.len() as u64;
+    let events = log
+        .read(&shard, first, drafts.len())
+        .await
+        .expect("read back");
+    service.replay(&shard, &events);
+
+    assert_eq!(
+        service.projections.kind_counts().get("experiment_outcome"),
+        Some(&3),
+        "a running service's counters come off its own appends"
+    );
+    assert_eq!(
+        service.projections.operator_failure_rate("mutate_prompt"),
+        Some((2, 3)),
+        "two of the operator's three outcomes were not ok"
+    );
+}
+
 /// A failed append gives the drafts back. The writer drains the outbox before it
 /// knows whether the batch committed, so without this a lost lease would lose
 /// events with no trace of them anywhere.
