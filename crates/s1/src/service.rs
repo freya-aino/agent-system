@@ -957,12 +957,14 @@ impl Service {
 
     /// Admit a request the HTTP layer will serve from the store itself.
     ///
-    /// Two routes read C4 directly — `/lineages/{root}` and `/units/{hash}` — and the
-    /// store is async while a handler is not. They are therefore served outside
-    /// `handle`, and this is how they are still subject to the *same* admission
-    /// rules: the route table's required action, the token table, the roles. A
-    /// second copy of those rules in the HTTP layer is exactly the drift this
-    /// avoids.
+    /// Three routes are served outside `handle`: `/lineages/{root}` and
+    /// `/units/{hash}`, because they read C4 directly and the store is async while a
+    /// handler is not, and `/events/subscribe`, because a handler that returns a body
+    /// cannot hold a connection open. This is how all three are still subject to the
+    /// *same* admission rules: the route table's required action, the token table,
+    /// the roles. A second copy of those rules in the HTTP layer is exactly the drift
+    /// this avoids — and the drift that let the event stream be read with no
+    /// credential for as long as it was intercepted without asking.
     pub fn admit_read(&self, route: &Route, token: Option<&str>, now: Timestamp) -> Result<()> {
         let principal = token.and_then(|token| self.identities.resolve(token, now));
         admit(route, principal.as_ref(), &Value::Null).map(|_| ())
@@ -1253,6 +1255,87 @@ mod tests {
                 .any(|draft| draft.kind == "kill_switch"),
             "the switch is mirrored as an event"
         );
+    }
+
+    /// A query string reaches the handler that reads it.
+    ///
+    /// Nothing tested this above `filter_from_query`, and the binary did not do it:
+    /// `serve` built its path from `uri().path()`, which drops the query, so every
+    /// filter in the event grammar was accepted and then ignored — `?kind=` answered
+    /// with every kind, `?since=` never advanced, and the SSE stream resumed from
+    /// zero whatever a client asked for. `Route::parse` strips the query itself, so a
+    /// handler is meant to be given the whole thing.
+    #[test]
+    fn a_query_string_reaches_the_handler_that_reads_it() {
+        let mut service = service();
+        // Through `replay`, the same fold a restart uses, so the lines under test are
+        // the ones the log would produce.
+        let line = |kind: &str, seq: u64| Event {
+            id: agent_contracts::types::EventId {
+                shard: "pop-1-0".into(),
+                seq,
+            },
+            shard: "pop-1-0".into(),
+            seq,
+            prev: HashId::from_sha256([0; 32]),
+            ts: 1_000 + seq as i64,
+            actor: Actor::System("s1".into()),
+            kind: kind.to_owned(),
+            subject: HashId::from_sha256([0; 32]),
+            data: json!({}),
+            evidence: vec![],
+        };
+        service.replay("pop-1-0", &[line("approved", 1), line("committed", 2)]);
+
+        let all = service.handle("GET", "/events", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(all.body["lines"].as_array().unwrap().len(), 2);
+
+        let filtered = service.handle(
+            "GET",
+            "/events?kind=approved",
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        let lines = filtered.body["lines"].as_array().unwrap();
+        assert_eq!(
+            lines.len(),
+            1,
+            "the filter is honoured: {:?}",
+            filtered.body
+        );
+        assert_eq!(lines[0]["kind"], "approved");
+
+        // And the route still parses with a query hanging off it.
+        assert_eq!(all.status, 200);
+        assert_eq!(filtered.status, 200);
+    }
+
+    /// The three routes served outside `handle` are admitted by `admit_read`, and the
+    /// event stream is one of them.
+    ///
+    /// It was not. `serve` intercepted `Route::SubscribeEvents` to hold the
+    /// connection open and reached the stream without asking, so the entire event
+    /// log — every kind, subject, actor and `data` object in the ring — was readable
+    /// by anyone who could reach the port. Being served outside the dispatcher is a
+    /// statement about who holds the socket, never about who may read.
+    #[test]
+    fn the_routes_served_outside_the_dispatcher_are_still_admitted() {
+        let service = service();
+        for route in [
+            Route::SubscribeEvents,
+            Route::GetLineage("sha256:00".into()),
+            Route::GetUnit("sha256:00".into()),
+        ] {
+            assert!(
+                service.admit_read(&route, None, 1_000).is_err(),
+                "{route:?} must refuse a request with no token"
+            );
+            assert!(
+                service.admit_read(&route, Some("t-viewer"), 1_000).is_ok(),
+                "{route:?} is a read, so a viewer holds it"
+            );
+        }
     }
 
     #[test]

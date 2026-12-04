@@ -322,11 +322,21 @@ fn predicate(value: &str) -> Option<DataPredicate> {
     Some(DataPredicate { path, op, value })
 }
 
-/// One SSE frame. Written out here because the format is three lines and a crate
-/// for it would be a dependency for a `format!`.
+/// One SSE frame. Written out here because the format is two lines and a crate for
+/// it would be a dependency for a `format!`.
+///
+/// **No `event:` field, deliberately.** The kind is already in `data`, and naming
+/// the frame after it would make the event name an open set: a client would have to
+/// register one listener per kind, from a registry that grows whenever a component
+/// emits a new one, and would silently receive nothing for every kind it had not
+/// heard of. That is exactly what happened — `EventSource.onmessage` fires only for
+/// an unnamed frame, so the dashboard's event strip received nothing at all for as
+/// long as it existed. An unnamed frame is delivered by `onmessage` and by a
+/// `fetch` reader alike, which leaves [`sse_lagged`] as the one named frame a
+/// client registers for.
 pub fn sse_frame(line: &Line, cursor: u64) -> String {
     let data = serde_json::to_string(line).unwrap_or_else(|_| "{}".to_owned());
-    format!("id: {cursor}\nevent: {}\ndata: {data}\n\n", line.kind)
+    format!("id: {cursor}\ndata: {data}\n\n")
 }
 
 /// The frame that tells a client it has fallen behind the ring. A comment frame
@@ -519,8 +529,21 @@ mod tests {
         let line = feed.query(0, &filter_from_query("").0, 1).lines[0].clone();
         let frame = sse_frame(&line, 7);
         assert!(frame.starts_with("id: 7\n"));
-        assert!(frame.contains("event: approved\n"));
+        // The kind rides in `data`, never in an `event:` name. A named frame is not
+        // delivered to `onmessage`, and the event kinds are an open set, so naming
+        // them would oblige every client to listen per kind — which is how the
+        // dashboard's strip came to receive nothing at all.
+        assert!(
+            !frame.contains("event:"),
+            "a data frame must be unnamed, or a client has to listen per kind: {frame}"
+        );
+        assert!(
+            frame.contains("\"kind\":\"approved\""),
+            "the kind is carried in the data: {frame}"
+        );
         assert!(frame.ends_with("\n\n"), "a frame ends with a blank line");
+        // The one named frame, because `lagged` is a closed set of exactly one and a
+        // client can register for it once.
         assert!(sse_lagged(42).contains("event: lagged"));
     }
 }

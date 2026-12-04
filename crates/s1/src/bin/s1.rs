@@ -604,7 +604,17 @@ async fn serve(
     request: Request<hyper::body::Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = request.method().as_str().to_owned();
-    let path = request.uri().path().to_owned();
+    // **With the query**, because the query is part of what a handler is given:
+    // `Route::parse` strips it to match segments, and the filter grammars read it
+    // back off the same string — `Service::handle` for `/events`, `request_cursor`
+    // for the stream's `since`. `uri().path()` drops it, so every documented event
+    // filter was silently ignored (`?kind=committed` answered with every kind) and
+    // the stream resumed from zero whatever cursor a client sent.
+    let path = request
+        .uri()
+        .path_and_query()
+        .map(|both| both.as_str().to_owned())
+        .unwrap_or_else(|| request.uri().path().to_owned());
     let token = request
         .headers()
         .get("authorization")
@@ -678,7 +688,25 @@ async fn serve(
 
     // The event stream owns its connection, so it is served here rather than by a
     // handler: a handler returning a body cannot hold one open.
+    //
+    // **Admission is still the service's.** Being served here is a statement about
+    // who holds the connection, not about who may read it: this interception used to
+    // reach `stream_events` directly, and because `api::admit` was never consulted
+    // the whole event log was readable with no credential at all. The route is not
+    // public — `api::routes` gives it `Action::Read` — so it is admitted exactly like
+    // the two store-served reads above.
     if route == Route::SubscribeEvents {
+        let now = now_ms();
+        if let Err(error) = service
+            .lock()
+            .await
+            .admit_read(&route, token.as_deref(), now)
+        {
+            return json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            );
+        }
         return stream_events(service, request_cursor(&path)).await;
     }
 
@@ -706,8 +734,12 @@ async fn serve(
     )
 }
 
-/// Where a client wants to resume from: the `since` parameter, or the
-/// `Last-Event-ID` header the browser sends on a reconnect.
+/// Where a client wants to resume from: the `since` parameter.
+///
+/// **Not `Last-Event-ID`.** This said it read that header and never did, so every
+/// reconnect restarted at zero and replayed the ring. The client owns its cursor and
+/// sends it back on `since`, which is the one of the two this function has ever
+/// honoured; a header read can be added when there is a client that needs it.
 fn request_cursor(path: &str) -> u64 {
     path.split_once('?')
         .map(|(_, query)| query)

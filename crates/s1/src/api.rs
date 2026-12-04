@@ -521,6 +521,11 @@ mod tests {
         for route in [
             Route::ListDeployments,
             Route::QueryEvents,
+            // The stream is a read like any other. It is served outside `handle`
+            // because it holds a connection, and for a while that was mistaken for
+            // being public: the interception reached the stream without calling
+            // `admit_read`, so the whole event log was readable with no credential.
+            Route::SubscribeEvents,
             Route::Telemetry,
             Route::SubmitExperiment,
         ] {

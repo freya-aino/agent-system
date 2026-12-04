@@ -26,10 +26,37 @@
   let status = null
   let events = []
   let feedError = null
+  let feed = { connected: false, cursor: 0, lagged: false, oldest: null }
 
   function go(name) {
     current = name
     location.hash = `#${name}`
+  }
+
+  // The live strip. Events only — no payloads, because a `no_sample` run has none
+  // and there is no privileged view that would show one anyway.
+  //
+  // Restarted whenever the token changes: the feed is an authenticated read now, so
+  // a session that begins without a token is refused, and waiting out the reader's
+  // backoff would make entering one look like it had not worked.
+  let stop = null
+
+  function listen() {
+    if (stop) stop()
+    events = []
+    stop = subscribe(
+      (event) => {
+        events = [event, ...events].slice(0, 12)
+        feedError = null
+      },
+      (error) => {
+        feedError = error.message || 'the event feed dropped; the reader will retry'
+      },
+      (next) => {
+        feed = next
+        if (next.connected) feedError = null
+      },
+    )
   }
 
   async function connect() {
@@ -39,24 +66,13 @@
     } catch (error) {
       status = { ok: false, error: error.message }
     }
+    listen()
   }
 
   connect()
 
-  // The live strip. Events only — no payloads, because a `no_sample` run has none
-  // and there is no privileged view that would show one anyway.
-  const stop = subscribe(
-    (event) => {
-      events = [event, ...events].slice(0, 12)
-      feedError = null
-    },
-    (error) => {
-      feedError = error.message || 'the event feed dropped; the browser will retry'
-    },
-  )
-
   if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', stop)
+    window.addEventListener('beforeunload', () => stop && stop())
     window.addEventListener('hashchange', () => {
       current = (location.hash || '#served').slice(1)
     })
@@ -103,7 +119,20 @@
 </main>
 
 <aside>
-  <h3>Recent events</h3>
+  <h3>
+    Recent events
+    <!-- Whether the feed is connected, because a quiet system and a broken feed
+         look identical in a list that is simply empty. -->
+    <span class="feed" class:live={feed.connected}>
+      {feed.connected ? `live · ${feed.cursor}` : 'reconnecting'}
+    </span>
+  </h3>
+  {#if feed.lagged}
+    <p class="error">
+      Fell behind the window{feed.oldest != null ? ` (oldest ${feed.oldest})` : ''}. What
+      came before is the store's to answer, not this feed's.
+    </p>
+  {/if}
   {#if feedError}
     <p class="muted">{feedError}</p>
   {/if}
@@ -267,5 +296,15 @@
   }
   .small {
     font-size: 0.85em;
+  }
+  .feed {
+    float: right;
+    font-weight: 400;
+    font-size: 0.8rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .feed.live {
+    color: var(--ok);
   }
 </style>
