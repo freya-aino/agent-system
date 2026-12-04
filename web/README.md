@@ -27,6 +27,10 @@ Until it is built, S1 serves a page saying so rather than a blank 404.
 | Capacity | Is front-facing p99 under the target, how much capacity is internal work getting, and **why** did the controller settle there? |
 | Operations | Experiments, queue depth with reserved cost, budget spend, and the kill switch. |
 
+`SPEC.md` is what this interface is *for*: the four acts it exists to make safe, the
+seven rules it holds to as acceptance criteria, and the full view inventory. The
+table above is the subset that is built today.
+
 ## Rules this UI follows
 
 - **No permission is guessed.** Controls are not hidden by role; the request is
@@ -34,7 +38,11 @@ Until it is built, S1 serves a page saying so rather than a blank 404.
   would need.
 - **No bare numbers.** `Distribution.svelte` refuses to render a figure without
   `n`, and marks a thin one.
-- **No payload view.** The event strip shows kinds and sequences. A `no_sample`
+- **No payload view.** The event surfaces show kinds and sequences. A `no_sample`
   run has no payload to show — for any role, including admin.
+- **The feed is a read like any other.** It carries a bearer token, which is why it
+  is read with `fetch` rather than `EventSource`, and it says whether it is connected
+  and when it has fallen behind the window — an empty list must not be able to mean
+  two different things.
 - **Nothing calls S2.** Every action here changes S1 state or produces a signed
   artifact a deployment pulls.

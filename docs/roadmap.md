@@ -66,7 +66,8 @@ the binary**, so a campaign runs and the archive takes cells; a candidate is
 proposed, gated, served and decided, and the promotion queue is itself a fold of the
 log; a trained RL policy survives a restart as a checkpoint object the log names;
 the adoption rule runs on campaigns that happened; a seed set can be imported and is
-runnable; the management UI builds; there is CI and a committed devenv.
+runnable; the management UI builds, and its event feed now reaches a client and only
+an admitted one; there is CI and a committed devenv.
 
 **Still open:** selection evaluating inside the writer rather than through the queue
 it now has, and a campaign step running every slice under one claim — the same
@@ -135,6 +136,51 @@ in-process one, `AuthMode::Oidc` is unimplemented, and the idempotency ledger is
 still an unbounded in-process map. `backends::unbindable` reports per *build* what a
 binary can honour — so a build without `--features postgres` refuses a Postgres
 config rather than starting and quietly being something else.
+
+### The management interface could not see anything (M8d)
+
+**Found while specifying the frontend redesign, and fixed.** The event feed was
+built, tested, routed and documented, and had never reached a browser. Three
+defects, each invisible from inside its own layer:
+
+- **Every frame was named after its kind.** `feed::sse_frame` emitted
+  `event: <kind>`, and `web/src/lib/api.js` read the stream with
+  `EventSource.onmessage`, which fires only for an *unnamed* frame. So the
+  dashboard's event strip received nothing for as long as it existed, and its
+  emptiness was indistinguishable from a quiet system. The kind was already inside
+  `data`; naming the frame after it also made the event name an open set, obliging
+  every client to register one listener per kind from a registry that grows whenever
+  a component emits a new one. Data frames are now unnamed, and `lagged` — a closed
+  set of exactly one — stays named.
+- **The stream was readable with no credential.** `serve` intercepted
+  `Route::SubscribeEvents` before the dispatcher, because a handler that returns a
+  body cannot hold a connection open — and then reached `stream_events` without
+  calling `admit_read`, which the `/lineages` and `/units` interceptions beside it do
+  call. The route is not public; `api::routes` gives it `Action::Read`. So the whole
+  ring — every kind, subject, actor and `data` object in it — was served to anyone
+  who could reach the port. Being served outside the dispatcher is a statement about
+  who holds the socket, never about who may read. `service::tests` now pins all three
+  outside-the-dispatcher routes as admitted.
+- **No query string ever reached a handler.** `serve` built its path from
+  `uri().path()`, which drops the query. `Route::parse` strips the query itself and
+  `Service::handle` reads it back off the same string, so handlers are *designed* to
+  be given the whole thing — and were given a path without one. Every filter in the
+  event grammar was accepted and then ignored: `?kind=committed` answered with every
+  kind, `?since=` never advanced, and the SSE stream resumed from zero whatever
+  cursor a client sent. Nothing tested this above `filter_from_query`, because
+  nothing tested `handle` with a query at all.
+
+The first two are why the strip was empty; the third is why fixing them was not
+enough on its own. A client must now carry a bearer token on the stream, so the UI
+reads it with `fetch` and a frame parser rather than `EventSource`, which cannot set
+a header — and owns its own cursor, since `request_cursor` reads `since` and has
+never read the `Last-Event-ID` its doc comment claimed.
+
+**Still open here:** `Projections::set_surface` has no caller outside a test, so
+`GET /deployments/{root}/functions` answers `[]` in every running S1 and the Served
+surface view cannot show a row. The error body carries the role a refusal needs only
+inside `detail` prose, and `code` is `unauthorized` for both 401 and 403, so a client
+honouring "always show why" must read the status and the prose rather than a field.
 
 ### Identity and storage did not agree (C0/C4)
 

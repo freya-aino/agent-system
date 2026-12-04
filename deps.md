@@ -1,6 +1,11 @@
 # Third-party dependencies (cap: 30 direct, workspace-wide)
 
-Adding one needs a spec change. Exceeding 30 needs owner approval first — never silently. Current set: **24**.
+Adding one needs a spec change. Exceeding 30 needs owner approval first — never silently.
+
+**Reserved: 24 of 30. Declared and compiled against: 18.** The two numbers are kept
+apart deliberately, because a single figure hid six approved-but-unspent slots and so
+understated the headroom by a quarter. A row below is an *approval to spend*; the
+crate is declared in a manifest only when something imports it.
 
 | # | Crate | Why |
 |---|-------|-----|
@@ -132,5 +137,21 @@ behind the `postgres`/`s3`/`qdrant` features of `agent-store`, so a dev build li
 none of their dependencies. The one new *dev*-dependency is `tempfile`, already in
 the workspace and already allocated.
 
-Headroom: 6. Likely first additions if needed: a compression crate for blobs, and a regex crate if the
+## Reserved but not yet spent (recorded 2026-12-04)
+
+Six of the twenty-four rows are approvals nothing has drawn on: they appear in no
+`Cargo.toml` and no `use`. Recorded because a reader comparing this file to
+`cargo tree` would otherwise conclude the ledger had drifted, when in fact the work
+those slots were approved for has not been done.
+
+| # | Crate | What is there instead |
+|---|-------|----------------------|
+| 2 | `futures` | the async code needs no stream combinators yet; the SSE body is assembled per poll |
+| 12 | `ed25519-dalek` | `promotion::sign` is a *seam*. `DevSigner` is a keyed MAC over the same canonical bytes and says so loudly — same structure, no claim to be an asymmetric signature — and nothing but the dev profile and the tests uses it. A deployment plugs in a real service holding a real key; that is when this slot is spent. |
+| 16, 17 | `tracing`, `tracing-subscriber` | `eprintln!`. They appear in `Cargo.lock` only as transitive dependencies of `tokio-postgres` and `hyper-util`. |
+| 18 | `clap` | `load_config` parses one flag with its value as a `match`, so an unknown argument is a refusal rather than being skipped |
+| 20 | `anyhow` | `Box<dyn Error>` at the binary edge; `thiserror` types everywhere below it |
+
+Headroom: 6 reserved slots unspent, plus 6 unreserved against the cap. Likely first
+additions if needed: a compression crate for blobs, and a regex crate if the
 hand-written anchored matcher in the guard DSL and `Subsumes` proves insufficient.
