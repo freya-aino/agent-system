@@ -71,6 +71,29 @@ pub enum Action {
 }
 
 impl Action {
+    /// Every action, so the table [`Action::needs`] holds can be served whole.
+    ///
+    /// **A list of values, so the compiler cannot prove it complete** — the same
+    /// shape as `api::routes`, for the same reason: there is no way to iterate a
+    /// Rust enum. `GET /me` answers with this, so an action missing here is an
+    /// action the interface cannot annotate a control with, and the interface's
+    /// only alternative is a table of its own — which is the one thing rule 3
+    /// forbids.
+    pub const ALL: [Action; 12] = [
+        Action::Read,
+        Action::SubmitExperiment,
+        Action::PauseExperiment,
+        Action::CancelExperiment,
+        Action::SetBudget,
+        Action::DrainMember,
+        Action::IncorporateProposal,
+        Action::IssuePolicy,
+        Action::SetAutoIncorporate,
+        Action::EngageKillSwitch,
+        Action::ReleaseKillSwitch,
+        Action::EditConfig,
+    ];
+
     /// The least role that may do it.
     pub fn needs(self) -> Role {
         match self {
@@ -305,6 +328,30 @@ mod tests {
             human(Role::Approver)
                 .authorize(Action::SetAutoIncorporate)
                 .is_err()
+        );
+    }
+
+    /// Every action in the enumeration names a role, and names itself once.
+    ///
+    /// A duplicate or a missing entry would not fail to compile; it would make the
+    /// annotation surface quietly disagree with the check, which is exactly the
+    /// disagreement rule 3 exists to prevent.
+    #[test]
+    fn the_action_table_names_each_action_once_and_a_role_for_each() {
+        let names: Vec<&str> = Action::ALL.iter().map(|a| a.as_str()).collect();
+        let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        for action in Action::ALL {
+            assert!(
+                human(action.needs()).authorize(action).is_ok(),
+                "{action:?} names a role that cannot perform it"
+            );
+        }
+        assert_eq!(
+            Action::Read.needs(),
+            Role::Viewer,
+            "a read is every role's, which is why it is in the table rather than \
+             outside it"
         );
     }
 

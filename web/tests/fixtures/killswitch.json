@@ -1,0 +1,47 @@
+{
+  "history": [
+    {
+      "engaged_by": "dev-operator",
+      "entry": 2,
+      "id": "ks-0002",
+      "mode": "stop",
+      "reason_code": "the canary is being held while its drift is read",
+      "released_at": null,
+      "released_by": null,
+      "scope": {
+        "bundle": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+        "scope": "bundle"
+      },
+      "ts": 1700000006000
+    },
+    {
+      "engaged_by": "dev-operator",
+      "entry": null,
+      "id": "ks-0001",
+      "mode": "stop",
+      "reason_code": "a provider's error rate climbed during a release",
+      "released_at": 1700000005000,
+      "released_by": "dev-admin",
+      "scope": {
+        "scope": "global"
+      },
+      "ts": 1700000004000
+    }
+  ],
+  "live": [
+    {
+      "engaged_by": "dev-operator",
+      "entry": 2,
+      "id": "ks-0002",
+      "mode": "stop",
+      "reason_code": "the canary is being held while its drift is read",
+      "released_at": null,
+      "released_by": null,
+      "scope": {
+        "bundle": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+        "scope": "bundle"
+      },
+      "ts": 1700000006000
+    }
+  ]
+}

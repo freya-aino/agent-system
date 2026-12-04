@@ -1,0 +1,11 @@
+{
+  "budget_alerts": [],
+  "experiments": 1,
+  "four_eyes": true,
+  "kill_switches": 1,
+  "needs_external_services": false,
+  "node": "s1-dev",
+  "ok": true,
+  "profile": "dev",
+  "scrub_violations": {}
+}

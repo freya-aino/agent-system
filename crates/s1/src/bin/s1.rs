@@ -965,6 +965,15 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
             }
             Err(error) => eprintln!("s1: the archive commit failed: {error}"),
         }
+        // Then publish what the view now holds, so `GET /archive` has something to
+        // serve. Here rather than in the handler: the view belongs to this task,
+        // and a read that locked it would contend with the selection step for the
+        // lock the generation needs. Published even when the commit failed —
+        // the view is still the one this writer filled, and `as_of` says when it
+        // was read.
+        if let Some(snapshot) = loops.archive_snapshot(now) {
+            service.search_snapshot = Some(snapshot);
+        }
     }
     true
 }

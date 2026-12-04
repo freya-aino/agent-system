@@ -24,16 +24,217 @@
 
 use agent_archive::View;
 use agent_archive::events::ArchiveEvent;
+use agent_archive::spec as archive_spec;
 use agent_contracts::archive::ArchiveSpec;
 use agent_contracts::store::Zone;
-use agent_contracts::types::HashId;
+use agent_contracts::types::{HashId, MetricRef, Timestamp};
 use agent_core::canon::{self, DomainTag};
 use agent_obs::sink::Draft;
 use agent_store::Store;
 use agent_store::backend::Backend;
+use serde::Serialize;
 
 use crate::config::ArchiveConfig;
 use crate::error::{Result, S1Error};
+
+/// The archive as a reader may have it: a value, taken once, that holds no
+/// reference to the view it was taken from.
+///
+/// **The `View` lives in the writer's tick task**, because an archive commit
+/// replaces elites and that is a single-writer decision. A read handler that
+/// locked it would contend with the selection step for the one lock the
+/// generation needs, so the writer publishes this instead and the handler serves
+/// what was published. The cost is that a reader sees the last committed
+/// generation rather than a half-finished one, which is the honest thing to show
+/// anyway.
+///
+/// Everything here is derived from the spec and the view. Nothing is invented and
+/// nothing is defaulted: a field this cannot fill is absent or `null`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchSnapshot {
+    pub spec: SnapshotSpec,
+    pub generation: u64,
+    pub coverage: SnapshotCoverage,
+    /// How many held Units have no record yet. A **status**, counted — never a
+    /// descriptor of zeroes and never a cell.
+    pub unscored: u64,
+    /// Always `false`, and said out loud rather than left to be assumed: C5's
+    /// `rebuild::replay` needs the `FitnessRecord` a placement was decided on and
+    /// nothing in this service stores one, so a restarted writer starts from an
+    /// empty view. See [`snapshot`].
+    pub rebuilt: bool,
+    /// When this snapshot was taken, which with `rebuilt: false` is what makes
+    /// `coverage` readable as "since this writer started".
+    pub as_of: Timestamp,
+    /// **Occupied cells only.** An unreached cell is absent from this array; it is
+    /// never a row of zeroes, which would be a measurement (`web/SPEC.md` rule 6).
+    pub cells: Vec<SnapshotCell>,
+}
+
+/// The hashed spec the cells are cells *of*. Coverage is only comparable inside
+/// one spec, so the id travels with the figure.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SnapshotSpec {
+    pub id: HashId,
+    pub version: String,
+    pub axes: Vec<SnapshotAxis>,
+    pub islands: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SnapshotAxis {
+    pub name: String,
+    /// The bin edges, which are deliberately non-uniform: a client that drew
+    /// equal cells would be drawing a grid this archive does not have.
+    pub bins: Vec<f64>,
+    pub cells: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SnapshotCoverage {
+    pub occupied: u64,
+    pub total: u64,
+    pub fraction: f64,
+}
+
+/// One occupied cell: who holds it, since when, and on what evidence.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SnapshotCell {
+    /// C5's own cell key, which names its axes so it still says what it means
+    /// without the spec in hand.
+    pub cell: String,
+    /// The per-axis bin index, in `spec.axes` order, so a client can place the
+    /// cell without re-parsing the key. The same `spec::bin_of` the key is built
+    /// with, over the elite's own descriptor.
+    pub bins: Vec<usize>,
+    pub elite: HashId,
+    pub island: u32,
+    /// The generation the elite took the cell in.
+    pub since: u64,
+    /// How long it has held it, in generations. Hysteresis is counted in these,
+    /// so a dwell below the spec's `min_dwell_generations` is a cell nothing may
+    /// challenge yet.
+    pub dwell: u64,
+    /// How many elites this cell has had before the current one, bounded by C5's
+    /// `CELL_HISTORY`. A window, so a count rather than a claim about all time.
+    pub history: usize,
+    /// The selection metric's distribution, or `null` where there is none —
+    /// which is what an `unscored` entry has. **Never a zeroed object**: a mean
+    /// of 0 over an `n` of 0 is a measurement nobody made.
+    pub fitness: Option<SnapshotFitness>,
+}
+
+/// A figure with its `n`, always. `web/SPEC.md` rule 1: a mean over three runs and
+/// a mean over three hundred are different claims.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SnapshotFitness {
+    pub mean: f64,
+    pub n: u64,
+    pub bootstrap_ci: SnapshotInterval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SnapshotInterval {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// Take a snapshot of one view, under the metric its elites were decided on.
+///
+/// `metric` is the archive's own selection metric — the suite's quality floor —
+/// and not a choice made here: a cell's fitness read under a different metric than
+/// the one that took the cell would be a figure that does not explain the cell.
+///
+/// **`rebuilt` is `false` and `as_of` is now**, because this view was filled by
+/// this writer since it started. `docs/roadmap.md` records why: a replay needs the
+/// `FitnessRecord` a placement was decided on, the log carries only the
+/// evaluation's hash, and nothing stores the record — so there is no path that
+/// could set this to `true` yet. The two fields exist so a reader cannot mistake
+/// the coverage figure for lifetime coverage: the alternative was serving a
+/// fraction that silently means "since the last restart", which is the kind of
+/// number a dashboard would quote in a review.
+pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnapshot {
+    let spec = view.spec();
+    let generation = view.generation();
+    let axes: Vec<SnapshotAxis> = spec
+        .descriptor
+        .axes
+        .iter()
+        .map(|axis| {
+            let bins = spec.grid.bins.get(axis.name()).cloned().unwrap_or_default();
+            SnapshotAxis {
+                name: axis.name().to_owned(),
+                cells: bins.len() as u64,
+                bins,
+            }
+        })
+        .collect();
+    let coverage = view.coverage();
+    let cells = view
+        .occupied()
+        .into_iter()
+        .filter_map(|cell| {
+            // Both of these hold by construction: `occupied` is the cells whose
+            // elite is `Some`, a cell is only ever installed for a Unit the view
+            // holds, and nothing is ever removed from the view. A cell that broke
+            // either is dropped rather than rendered with an invented island and a
+            // null fitness, which would be the zero rule 6 forbids wearing a
+            // different hat.
+            let state = view.cell_state(cell)?;
+            let elite = state.elite.as_ref()?;
+            let entry = view.entry(elite)?;
+            Some(SnapshotCell {
+                cell: cell.to_owned(),
+                bins: spec
+                    .descriptor
+                    .axes
+                    .iter()
+                    .map(|axis| {
+                        let edges = spec
+                            .grid
+                            .bins
+                            .get(axis.name())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let value = entry.descriptor.get(axis.name()).copied().unwrap_or(0.0);
+                        archive_spec::bin_of(edges, value)
+                    })
+                    .collect(),
+                elite: elite.clone(),
+                island: entry.island,
+                since: state.since,
+                dwell: generation.saturating_sub(state.since),
+                history: state.history.len(),
+                fitness: entry.fitness.get(metric).map(|d| SnapshotFitness {
+                    mean: d.mean,
+                    n: d.n,
+                    bootstrap_ci: SnapshotInterval {
+                        lo: d.bootstrap_ci.lo,
+                        hi: d.bootstrap_ci.hi,
+                    },
+                }),
+            })
+        })
+        .collect();
+    SearchSnapshot {
+        spec: SnapshotSpec {
+            id: spec.id.clone(),
+            version: spec.version.clone(),
+            axes,
+            islands: spec.islands.n,
+        },
+        generation,
+        coverage: SnapshotCoverage {
+            occupied: coverage.occupied,
+            total: coverage.total,
+            fraction: coverage.fraction,
+        },
+        unscored: view.unscored().len() as u64,
+        rebuilt: false,
+        as_of,
+        cells,
+    }
+}
 
 /// Build the archive a population searches under.
 ///

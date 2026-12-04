@@ -17,6 +17,7 @@ use agent_contracts::bundle::DeploymentPolicy;
 use agent_contracts::trace_event::{Actor, Event};
 use agent_contracts::types::{HashId, JobKind, Timestamp};
 use agent_obs::sink::Draft;
+use agent_promotion::proposal::Explanation;
 use serde_json::{Value, json};
 
 use crate::api::{ApiResponse, Route, admit};
@@ -168,6 +169,15 @@ pub struct Service {
     /// two and had neither, which is why they returned 503.
     pub gate_policy: agent_promotion::policy::GatePolicy,
     pub optimizer_standing: agent_promotion::approval::OptimizerStanding,
+    /// The archive, as the writer last left it.
+    ///
+    /// A **snapshot**, published by the writer tick after its archive commit,
+    /// because the `View` itself lives inside that task: `handle` is synchronous
+    /// and a read that locked the view would contend with C6's selection step for
+    /// the lock a generation needs. `None` until a writer has committed once, and
+    /// for ever on a node with no search — which the route says rather than
+    /// hiding behind an empty archive.
+    pub search_snapshot: Option<crate::archive::SearchSnapshot>,
 }
 
 impl Service {
@@ -204,6 +214,9 @@ impl Service {
             // so every class needs a human until then. That is the right direction
             // to be wrong in.
             optimizer_standing: agent_promotion::approval::OptimizerStanding::default(),
+            // Nothing has been committed yet, and an empty snapshot would claim a
+            // view exists.
+            search_snapshot: None,
         }
     }
 
@@ -243,7 +256,7 @@ impl Service {
             return ApiResponse::ok(previous.clone());
         }
         let actor = admitted.actor.clone().unwrap_or(Actor::System("s1".into()));
-        let outcome = self.dispatch(&route, &actor, body, query, now);
+        let outcome = self.dispatch(&route, principal.as_ref(), &actor, body, query, now);
         match outcome {
             Ok(response) => {
                 if let Some(key) = admitted.idempotency_key
@@ -257,9 +270,13 @@ impl Service {
         }
     }
 
+    /// `principal` as well as `actor`: the actor is who to attribute an Event to
+    /// and carries no role, and `GET /me` answers with the role. Everything else
+    /// authorizes in [`admit`] and never looks at it.
     fn dispatch(
         &mut self,
         route: &Route,
+        principal: Option<&Principal>,
         actor: &Actor,
         body: &Value,
         query: &str,
@@ -300,6 +317,7 @@ impl Service {
             Route::SetBudget(id) => self.set_budget(id, body),
 
             Route::ListPromotions => Ok(ApiResponse::ok(self.list_promotions(now))),
+            Route::GetPromotion(id) => Ok(ApiResponse::ok(self.promotion(id, now)?)),
 
             Route::ListDeployments => Ok(ApiResponse::ok(json!({
                 "deployments": self.projections.deployments(),
@@ -341,6 +359,8 @@ impl Service {
             }))),
             Route::PutPolicy => self.issue_policy(body, actor, now),
             Route::SetAutoIncorporate => self.set_auto_incorporate(body, actor),
+
+            Route::Archive => self.archive(),
 
             Route::ListKillSwitches => Ok(ApiResponse::ok(json!({
                 "live": self.kill.live(),
@@ -398,6 +418,7 @@ impl Service {
             Route::DrainMember(root) => self.drain_member(root, actor, now),
             Route::ApprovePromotion(id) => self.decide_promotion(id, body, actor, true, now),
             Route::RejectPromotion(id) => self.decide_promotion(id, body, actor, false, now),
+            Route::Me => self.me(principal),
             Route::Asset(_) => Err(S1Error::not_found("asset", "served by the HTTP layer")),
             Route::NotFound => Err(S1Error::not_found("route", "unknown")),
         }
@@ -415,6 +436,68 @@ impl Service {
             "scrub_violations": self.sink.violations(),
             "four_eyes": self.config.four_eyes,
         })
+    }
+
+    /// The QD archive: how much of the descriptor space has been reached, and who
+    /// holds each cell.
+    ///
+    /// **Occupied cells only.** An unreached cell is absent from `cells`; it is
+    /// never a row of zeroes, because zero is a measurement and "nothing has
+    /// landed here" is not one (`web/SPEC.md` rule 6). The grid's size is in
+    /// `coverage.total`, so a client can draw the unreached part without being
+    /// handed a fabricated row for every cell nothing has reached.
+    ///
+    /// **`rebuilt` is `false` and `as_of` is when the snapshot was taken.**
+    /// `docs/roadmap.md` records the gap: C5's view is a projection this service
+    /// does not rebuild at start-up, because a replay needs the `FitnessRecord` a
+    /// placement was decided on and the log carries only the evaluation's hash. So
+    /// the coverage figure means "since this writer started", and the two fields
+    /// are what make it impossible to present as lifetime coverage. Serving the
+    /// fraction alone would have been a number a review would quote.
+    ///
+    /// **A node with no search refuses rather than inventing an empty archive.**
+    /// `Config::dev` sets `search: None`: there is no population, no spec and so
+    /// no grid to be a fraction of. A `200` with `coverage: {0, 0, 0}` and
+    /// `cells: []` is indistinguishable from a real archive nothing has reached
+    /// yet, and the denominator would be fiction — the spec decides the cell count
+    /// and there is no spec. So it is a `503` whose `detail` names what is
+    /// missing, which is the refusal shape every other route already uses and the
+    /// interface already renders.
+    ///
+    /// Three refusals rather than one, because they are three situations for a
+    /// reader: no search at all, a search that declares no archive — a legal
+    /// state, and not a degraded one — and a writer that has not committed its
+    /// first generation, which resolves on its own. One sentence for all three
+    /// would have left an operator guessing which they were in.
+    ///
+    /// One cost, named rather than hidden: `Unavailable` is retryable, which is
+    /// true of the third and generous about the first two. The detail is what
+    /// distinguishes them, and a second 503 variant whose only caller is this
+    /// route would buy one boolean.
+    fn archive(&self) -> Result<ApiResponse> {
+        let Some(search) = self.config.search.as_ref() else {
+            return Err(S1Error::Unavailable {
+                detail: "no search is configured on this node, so there is no archive: \
+                         a coverage figure would have no grid to be a fraction of"
+                    .to_owned(),
+            });
+        };
+        if search.archive.is_none() {
+            return Err(S1Error::Unavailable {
+                detail: "this population searches without an archive, which `[search.archive]` \
+                         is what declares: the funnel runs and no cell is ever taken"
+                    .to_owned(),
+            });
+        }
+        let snapshot = self.search_snapshot.as_ref().ok_or_else(|| {
+            // Configured, and the writer has not committed a generation yet. The
+            // same status, and a different sentence, because the two are different
+            // situations for a reader: this one resolves on its own.
+            S1Error::Unavailable {
+                detail: "the writer has not published an archive snapshot yet".to_owned(),
+            }
+        })?;
+        Ok(ApiResponse::ok(json!(snapshot)))
     }
 
     fn shard_depths(&self, now: Timestamp) -> Value {
@@ -531,6 +614,64 @@ impl Service {
         })))
     }
 
+    /// What each required gate measured, with the `n` it rests on.
+    ///
+    /// **One row per gate the class requires, including the ones nothing has
+    /// run** — `result: null` for those. Listing only the gates that produced a
+    /// result hid the gates that did not, which are exactly the reason a verdict
+    /// is inconclusive: a reviewer saw four rows that all passed and a "blocked
+    /// by" line they could not reconcile with them.
+    ///
+    /// Written once and read by both the queue and the single-promotion route, so
+    /// the detail view cannot show a reviewer a different set of gates than the
+    /// list they reached it from.
+    fn effect(explanation: Option<&Explanation>) -> Vec<Value> {
+        explanation
+            .map(|e| {
+                e.gates
+                    .iter()
+                    .map(|(gate, result)| {
+                        json!({
+                            "gate": gate.as_str(),
+                            "result": result.as_ref().map(|r| r.result),
+                            "statistic": result.as_ref().and_then(|r| r.statistic),
+                            "threshold": result.as_ref().and_then(|r| r.threshold),
+                            "n": result.as_ref().and_then(|r| r.n),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One queue row: the counts a list needs, and why the entry cannot be built.
+    ///
+    /// A **summary**. The arrays themselves are `GET /promotions/{id}`, because a
+    /// list of every gate result of every queued proposal is a page nobody reads
+    /// and a payload that grows with the queue.
+    fn promotion_row(&self, entry: &crate::promotions::Entry, now: Timestamp) -> Value {
+        let id = entry.proposal.id.as_str();
+        let explanation = self
+            .promotions
+            .explain(id, &self.gate_policy, &self.optimizer_standing, now)
+            .ok();
+        json!({
+            "proposal": entry.proposal.id,
+            "candidate": entry.proposal.candidate,
+            "class": entry.proposal.class.as_str(),
+            "inbound_gates": entry.inbound.len(),
+            "live_gates": entry.live.len(),
+            "decisions": entry.decisions.len(),
+            // Why it cannot be built yet, empty when it can.
+            "blocked_by": explanation
+                .as_ref()
+                .map(|e| e.blocked_by.clone())
+                .unwrap_or_default(),
+            "effect": Service::effect(explanation.as_ref()),
+            "mirror_share": explanation.as_ref().map(|e| e.mirror_share),
+        })
+    }
+
     /// The promotion queue, with what a reviewer needs to decide.
     ///
     /// **`effect` and `blocked_by` were missing**, so the UI's effect panel and its
@@ -539,61 +680,115 @@ impl Service {
     /// it could not be built. Both come from C9's own explanation rather than being
     /// recomputed here, so what the API says and what a build would decide cannot
     /// disagree.
+    ///
+    /// **`decided` is not `pending`'s complement.** `Promotions::pending` is "no
+    /// build has been requested", not "nobody has decided" — a rejection and a
+    /// first approval under four-eyes both leave the entry on the queue, which is
+    /// correct and is why the two lists overlap. `decided` is the entries that
+    /// carry a decision at all, so an interface can show what has been acted on
+    /// without reading `decisions > 0` out of the pending rows and calling it a
+    /// second list. An entry whose build *was* requested has left the queue
+    /// entirely and is reached by its own id.
     fn list_promotions(&self, now: Timestamp) -> Value {
-        let pending: Vec<Value> = self
+        let pending = self.promotions.pending();
+        json!({
+            "pending": pending
+                .iter()
+                .map(|entry| self.promotion_row(entry, now))
+                .collect::<Vec<_>>(),
+            "decided": pending
+                .iter()
+                .filter(|entry| !entry.decisions.is_empty())
+                .map(|entry| self.promotion_row(entry, now))
+                .collect::<Vec<_>>(),
+        })
+    }
+
+    /// One promotion, whole: the evidence a reviewer decides on.
+    ///
+    /// The queue route serves counts, which is enough to pick something to look at
+    /// and not enough to decide anything — so `Promotions::get` and
+    /// `Promotions::explain` both existed and neither was reachable over HTTP, and
+    /// the view `web/SPEC.md` calls "Should I incorporate *this one*?" had no
+    /// route to read.
+    ///
+    /// **`inbound` and `live` stay apart.** A gate judged on production evidence
+    /// and one judged on inbound evaluation are different claims, and merging them
+    /// into one list would make a reviewer read two claims as one.
+    ///
+    /// A decided entry stays in the queue's map, so this is also the per-subject
+    /// history of a proposal: the third of the three states of knowledge.
+    fn promotion(&self, id: &str, now: Timestamp) -> Result<Value> {
+        let entry = self.promotions.get(id)?;
+        let explanation = self
             .promotions
-            .pending()
-            .iter()
-            .map(|entry| {
-                let id = entry.proposal.id.as_str();
-                let explanation = self
-                    .promotions
-                    .explain(id, &self.gate_policy, &self.optimizer_standing, now)
-                    .ok();
-                json!({
-                    "proposal": entry.proposal.id,
-                    "candidate": entry.proposal.candidate,
-                    "class": entry.proposal.class.as_str(),
-                    "inbound_gates": entry.inbound.len(),
-                    "live_gates": entry.live.len(),
-                    "decisions": entry.decisions.len(),
-                    // Why it cannot be built yet, empty when it can.
-                    "blocked_by": explanation
-                        .as_ref()
-                        .map(|e| e.blocked_by.clone())
-                        .unwrap_or_default(),
-                    // What each required gate measured, with the `n` it rests on: a
-                    // reviewer deciding on a statistic with no `n` is deciding on
-                    // nothing.
-                    //
-                    // **One row per gate the class requires, including the ones
-                    // nothing has run** — `result: null` for those. Listing only
-                    // the gates that produced a result hid the gates that did not,
-                    // which are exactly the reason the verdict is inconclusive: a
-                    // reviewer saw four rows that all passed and a "blocked by" line
-                    // they could not reconcile with them.
-                    "effect": explanation
-                        .as_ref()
-                        .map(|e| {
-                            e.gates
-                                .iter()
-                                .map(|(gate, result)| {
-                                    json!({
-                                        "gate": gate.as_str(),
-                                        "result": result.as_ref().map(|r| r.result),
-                                        "statistic": result.as_ref().and_then(|r| r.statistic),
-                                        "threshold": result.as_ref().and_then(|r| r.threshold),
-                                        "n": result.as_ref().and_then(|r| r.n),
-                                    })
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                    "mirror_share": explanation.as_ref().map(|e| e.mirror_share),
-                })
-            })
-            .collect();
-        json!({ "pending": pending })
+            .explain(id, &self.gate_policy, &self.optimizer_standing, now)
+            .ok();
+        let class = entry.proposal.class;
+        Ok(json!({
+            "proposal": entry.proposal.id,
+            "candidate": entry.proposal.candidate,
+            "class": class.as_str(),
+            "inbound": entry.inbound,
+            "live": entry.live,
+            "decisions": entry.decisions,
+            "blocked_by": explanation
+                .as_ref()
+                .map(|e| e.blocked_by.clone())
+                .unwrap_or_default(),
+            "effect": Service::effect(explanation.as_ref()),
+            "mirror_share": explanation.as_ref().map(|e| e.mirror_share),
+            // Which policy judged it, by its hash and version: a gate result is
+            // only meaningful against the thresholds it was measured under, and
+            // two shards can hold two versions.
+            "gate_policy": {
+                "id": self.gate_policy.id,
+                "version": self.gate_policy.version,
+            },
+            // Whether this class needs two distinct approvers. On screen before
+            // the click, because self-approval is refused by comparing the decider
+            // against the proposal's provenance and a reviewer who did not know
+            // that learns it from a rejection.
+            "four_eyes": self.gate_policy.approvers_for(class).four_eyes,
+        }))
+    }
+
+    /// Who the caller is, and what each action needs — **the service's own answer**.
+    ///
+    /// **It must never be used to hide or disable a control.** That is rule 3 in
+    /// `web/SPEC.md`: controls are never hidden or disabled by role, the request
+    /// is sent, and the service's refusal is rendered, because the refusal names
+    /// the role it would need and is more informative than a greyed-out button. A
+    /// UI that guessed would eventually guess differently from the service and the
+    /// disagreement would be invisible. This route exists so the one legitimate
+    /// use — **annotation**: "approve · needs approver; you are operator" — comes
+    /// from the table `admit` authorizes from rather than from a copy of it in the
+    /// interface.
+    ///
+    /// Reads no store and no read model: the principal was resolved before the
+    /// dispatcher ran, and the table is a pure function.
+    fn me(&self, principal: Option<&Principal>) -> Result<ApiResponse> {
+        // `admit` refuses this route to a worker, an instance and a request with no
+        // token, so a human is the only principal that reaches here. Reaching it
+        // with anything else is a wiring bug rather than a condition a caller can
+        // fix.
+        let Some(Principal::Human { id, role }) = principal else {
+            return Err(S1Error::Internal {
+                component: "api".to_owned(),
+                detail: "/me reached the handler without a human principal".to_owned(),
+            });
+        };
+        Ok(ApiResponse::ok(json!({
+            "id": id,
+            "role": role.as_str(),
+            "actions": crate::auth::Action::ALL
+                .iter()
+                .map(|action| json!({
+                    "action": action.as_str(),
+                    "needs": action.needs().as_str(),
+                }))
+                .collect::<Vec<_>>(),
+        })))
     }
 
     /// Approve or reject a promotion.
@@ -1338,6 +1533,274 @@ mod tests {
         }
     }
 
+    /// A proposal on the queue, gated on exactly one of the gates its class
+    /// requires. Deliberately part-gated: the rows with no result are what the
+    /// detail route exists to show.
+    fn a_queued_proposal(service: &mut Service) -> String {
+        use agent_contracts::bundle::{Drain, Exposure, OnBreach, RolloutPlan};
+        use agent_contracts::events::{GateResult, GateVerdict};
+        use agent_promotion::approval::Provenance;
+        use agent_promotion::policy::ChangeClass;
+        use agent_promotion::proposal::Proposal;
+
+        let policy = service.gate_policy.id.clone();
+        let proposal = Proposal {
+            id: HashId::from_sha256([9; 32]),
+            candidate: HashId::from_sha256([3; 32]),
+            baseline: Some(HashId::from_sha256([4; 32])),
+            exposure: Exposure::Front,
+            // A schema change, because that is the class four-eyes is on for by
+            // default, and `four_eyes` is one of the things that must be on screen.
+            class: ChangeClass::SchemaChange,
+            population: agent_contracts::types::Population {
+                id: "pop-1".into(),
+                kind: "text".into(),
+                level: 0,
+                shard: "pop-1-0".into(),
+            },
+            rollout: RolloutPlan {
+                stages: vec![],
+                previous: None,
+                drain: Drain {
+                    max_drain_ms: 0,
+                    session_pin_ttl_ms: 0,
+                },
+                on_breach: OnBreach::Rollback,
+            },
+            policy: policy.clone(),
+            created: 1_000,
+            functions: vec!["answer".into()],
+        };
+        let id = proposal.id.as_str().to_owned();
+        service.promotions.enqueue(
+            proposal,
+            Provenance {
+                produced_by: Some("optimizer:o-1".into()),
+                gated_by: vec!["system:gates".into()],
+            },
+        );
+        let first = service.gate_policy.gates_for(ChangeClass::SchemaChange)[0];
+        service
+            .promotions
+            .record_gate(
+                &id,
+                GateResult {
+                    proposal: HashId::from_sha256([9; 32]),
+                    gate: first.as_str().to_owned(),
+                    result: GateVerdict::Pass,
+                    statistic: Some(0.91),
+                    threshold: Some(0.9),
+                    n: Some(240),
+                    seed: Some(7),
+                    policy,
+                    evidence: vec![HashId::from_sha256([5; 32])],
+                },
+                false,
+            )
+            .expect("the entry is on the queue");
+        id
+    }
+
+    /// One promotion, with every gate its class requires — **including the ones
+    /// nothing has run**.
+    ///
+    /// `Promotions::get` and `Promotions::explain` both existed and neither was
+    /// reachable over HTTP, so the view the spec calls "Should I incorporate *this
+    /// one*?" had nothing to read: the queue route serves counts, and a count is
+    /// enough to pick something to look at and not enough to decide anything.
+    #[test]
+    fn one_promotion_serves_every_gate_its_class_requires_including_the_unrun_ones() {
+        use agent_promotion::policy::ChangeClass;
+
+        let mut service = service();
+        let id = a_queued_proposal(&mut service);
+        let response = service.handle(
+            "GET",
+            &format!("/promotions/{id}"),
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        let body = &response.body;
+        assert_eq!(body["proposal"], json!(HashId::from_sha256([9; 32])));
+        assert_eq!(body["candidate"], json!(HashId::from_sha256([3; 32])));
+        assert_eq!(body["class"], "schema_change");
+
+        // Live and inbound kept apart: a gate judged on production evidence and
+        // one judged on inbound evaluation are different claims.
+        assert_eq!(body["inbound"].as_array().expect("inbound").len(), 1);
+        assert!(body["live"].as_array().expect("live").is_empty());
+        assert!(body["decisions"].as_array().expect("decisions").is_empty());
+
+        let required = service.gate_policy.gates_for(ChangeClass::SchemaChange);
+        let effect = body["effect"].as_array().expect("effect").clone();
+        assert!(required.len() > 1, "the class requires more than one gate");
+        assert_eq!(
+            effect.len(),
+            required.len(),
+            "one row per required gate, not one per result: {effect:?}"
+        );
+        assert_eq!(effect[0]["result"], "pass");
+        assert_eq!(effect[0]["n"], 240, "no figure renders without its `n`");
+        for row in effect.iter().skip(1) {
+            assert_eq!(
+                row["result"],
+                Value::Null,
+                "a gate nothing has run is absent, never a measurement: {row:?}"
+            );
+            assert_eq!(row["n"], Value::Null);
+        }
+
+        // Why it cannot be built, and what deciding it will take.
+        assert!(
+            !body["blocked_by"]
+                .as_array()
+                .expect("blocked_by")
+                .is_empty(),
+            "the gates nothing has run are exactly why the verdict is inconclusive"
+        );
+        assert_eq!(body["four_eyes"], true, "the default for a schema change");
+        assert_eq!(body["gate_policy"]["id"], json!(service.gate_policy.id));
+        assert!(body["mirror_share"].is_number());
+    }
+
+    #[test]
+    fn a_promotion_the_queue_does_not_hold_is_not_found_rather_than_empty() {
+        let mut service = service();
+        let response = service.handle(
+            "GET",
+            "/promotions/p-nothing",
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(response.status, 404, "{:?}", response.body);
+    }
+
+    /// The queue says what has been decided as well as what is pending.
+    ///
+    /// `decided` is not `pending`'s complement, and the test says so: a first
+    /// approval under four-eyes leaves the entry on the queue, so it is in both
+    /// lists — which is the truth about the entry rather than a bookkeeping
+    /// accident.
+    #[test]
+    fn the_queue_says_what_has_been_decided_beside_what_is_pending() {
+        let mut service = service();
+        let id = a_queued_proposal(&mut service);
+
+        let response = service.handle("GET", "/promotions", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(
+            response.body["pending"].as_array().expect("pending").len(),
+            1
+        );
+        assert!(
+            response.body["decided"]
+                .as_array()
+                .expect("decided is a list, present and empty rather than missing")
+                .is_empty(),
+            "nobody has decided yet"
+        );
+
+        let decided = service.handle(
+            "POST",
+            &format!("/promotions/{id}/approve"),
+            Some("t-approver"),
+            &json!({"idempotency_key": "d-1", "note": "the gates I can see pass"}),
+            2_000,
+        );
+        assert_eq!(decided.status, 200, "{:?}", decided.body);
+
+        let response = service.handle("GET", "/promotions", Some("t-viewer"), &json!({}), 2_000);
+        let decided = response.body["decided"]
+            .as_array()
+            .expect("decided")
+            .clone();
+        assert_eq!(decided.len(), 1, "{:?}", response.body);
+        assert_eq!(decided[0]["proposal"], json!(HashId::from_sha256([9; 32])));
+        assert_eq!(decided[0]["decisions"], 1);
+        assert_eq!(
+            response.body["pending"].as_array().expect("pending").len(),
+            1,
+            "and it is still pending: a schema change needs two distinct approvers,              so one approval decided something and settled nothing"
+        );
+    }
+
+    /// `GET /me` answers with the caller and the table `admit` authorizes from.
+    ///
+    /// Rule 3: the role is for **annotation only** — "approve · needs approver;
+    /// you are operator". The control stays live, the request is sent, and the
+    /// refusal is what says no. This test pins both halves, because the whole
+    /// point of serving the table is that the interface does not keep one of its
+    /// own that could disagree with it.
+    #[test]
+    fn the_service_says_who_the_caller_is_and_what_each_action_needs() {
+        let mut service = service();
+        let response = service.handle("GET", "/me", Some("t-ops"), &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["id"], "ops");
+        assert_eq!(response.body["role"], "operator");
+
+        let actions = response.body["actions"]
+            .as_array()
+            .expect("actions")
+            .clone();
+        assert_eq!(
+            actions.len(),
+            crate::auth::Action::ALL.len(),
+            "every action, so no control is left unannotated: {actions:?}"
+        );
+        let needs = |name: &str| -> String {
+            actions
+                .iter()
+                .find(|a| a["action"] == name)
+                .unwrap_or_else(|| panic!("{name} is in the table"))["needs"]
+                .as_str()
+                .expect("a role")
+                .to_owned()
+        };
+        assert_eq!(needs("read"), "viewer");
+        assert_eq!(needs("incorporate_proposal"), "approver");
+        assert_eq!(needs("issue_policy"), "admin");
+        assert_eq!(needs("engage_kill_switch"), "operator");
+
+        // The annotation and the check are the same table, so the one it says an
+        // operator may not perform is the one the service refuses — and it refuses
+        // it by naming the role, which is more informative than a greyed-out
+        // button and is why nothing here is hidden or disabled.
+        let refused = service.handle(
+            "POST",
+            "/promotions/p-1/approve",
+            Some("t-ops"),
+            &json!({"idempotency_key": "a-1"}),
+            1_000,
+        );
+        assert_eq!(refused.status, 403);
+        assert_eq!(
+            refused.body["error"]["needs"],
+            needs("incorporate_proposal")
+        );
+    }
+
+    /// A viewer reaches `/me`, and an unauthenticated request does not: the table
+    /// is a read like any other, not a login page.
+    #[test]
+    fn the_caller_route_is_a_read_and_not_a_public_one() {
+        let mut service = service();
+        assert_eq!(
+            service
+                .handle("GET", "/me", Some("t-viewer"), &json!({}), 1_000)
+                .status,
+            200
+        );
+        let anonymous = service.handle("GET", "/me", None, &json!({}), 1_000);
+        assert_eq!(anonymous.status, 401);
+        assert!(
+            anonymous.body["error"].get("needs").is_none(),
+            "there is nobody to be short of a role yet"
+        );
+    }
+
     #[test]
     fn a_viewer_can_read_everything_and_change_nothing() {
         let mut service = service();
@@ -1348,6 +1811,7 @@ mod tests {
             "/budgets",
             "/policy",
             "/jobs",
+            "/me",
         ] {
             let response = service.handle("GET", path, Some("t-viewer"), &json!({}), 1_000);
             assert_eq!(response.status, 200, "{path}: {:?}", response.body);
@@ -1597,6 +2061,241 @@ mod tests {
             1_000,
         );
         assert_eq!(response.status, 402, "{:?}", response.body);
+    }
+
+    // -----------------------------------------------------------------------
+    // The archive
+    // -----------------------------------------------------------------------
+
+    /// A node that runs a search. Only the presence of the section matters here:
+    /// the route serves the snapshot the writer published and never opens an
+    /// archive itself.
+    fn with_search(service: &mut Service) {
+        let hash = json!(HashId::from_sha256([1; 32]));
+        service.config.search = Some(
+            serde_json::from_value(json!({
+                "population": "pop-1",
+                "swarm": [hash, hash],
+                "evaluation": hash,
+                "price_table": hash,
+                "config_ref": hash,
+                "gate_policy": hash,
+                "seeds": [hash],
+                // Declared, because a population may legally search without an
+                // archive and the route distinguishes the two. Empty means C5's
+                // own default spec for the level.
+                "archive": {},
+            }))
+            .expect("a search section"),
+        );
+    }
+
+    /// Everything the Archive view asks for: coverage against the spec's own grid,
+    /// the axes with their non-uniform bin edges, and one row per **occupied**
+    /// cell with its elite, its dwell and a fitness that carries its `n`.
+    #[test]
+    fn the_archive_serves_coverage_and_one_row_per_occupied_cell() {
+        let mut service = service();
+        with_search(&mut service);
+        let filled = crate::tests_support::filled_archive();
+        service.search_snapshot = Some(crate::archive::snapshot(
+            &filled.view,
+            &filled.metric,
+            1_700_000_000_000,
+        ));
+
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        let body = &response.body;
+
+        // The spec, because coverage is only comparable inside one of them.
+        assert_eq!(body["spec"]["id"], json!(filled.view.spec().id));
+        assert_eq!(body["spec"]["islands"], 3);
+        let axes = body["spec"]["axes"].as_array().expect("axes");
+        assert_eq!(
+            axes.iter()
+                .map(|a| a["name"].as_str().expect("a name"))
+                .collect::<Vec<_>>(),
+            [
+                "num_nodes",
+                "cost_p50",
+                "task_class_region",
+                "failure_mode_class"
+            ],
+            "four axes, in the spec's own order, which is the order `bins` is in"
+        );
+        assert_eq!(axes[0]["bins"], json!([1.0, 2.0, 3.0, 5.0, 8.0, 13.0]));
+        assert_eq!(axes[0]["cells"], 6);
+
+        // 6 x 5 x 8 x 8. The denominator is the spec's, so a client can draw the
+        // unreached part without being handed a row for every cell of it.
+        assert_eq!(body["coverage"]["total"], 1_920);
+        assert_eq!(body["coverage"]["occupied"], 3);
+        assert!(body["coverage"]["fraction"].as_f64().expect("a fraction") > 0.0);
+
+        // Unscored is a status, counted: the fourth Unit is held, is in a cell, and
+        // holds none.
+        assert_eq!(body["unscored"], 1);
+
+        // The gap, stated on the response rather than left to a reader's optimism.
+        assert_eq!(body["rebuilt"], false);
+        assert_eq!(body["as_of"], 1_700_000_000_000i64);
+
+        let cells = body["cells"].as_array().expect("cells");
+        assert_eq!(cells.len(), 3, "one row per occupied cell: {cells:?}");
+        let generation = filled.view.generation();
+        for cell in cells {
+            assert!(
+                cell["cell"].as_str().expect("a key").contains("num_nodes="),
+                "C5's key names its axes: {cell:?}"
+            );
+            assert_eq!(
+                cell["bins"].as_array().expect("bins").len(),
+                4,
+                "one bin index per axis, so the cell can be placed without \
+                 re-parsing the key"
+            );
+            assert!(
+                cell["elite"]
+                    .as_str()
+                    .expect("an elite")
+                    .starts_with("sha256:")
+            );
+            assert!(cell["island"].is_number());
+            let since = cell["since"].as_u64().expect("a generation");
+            assert_eq!(cell["dwell"], json!(generation - since));
+            assert!(
+                cell["history"].as_u64().expect("a history count") <= 8,
+                "C5's cell history is a window of 8 elites, so this is a count \
+                 over a window and never a claim about all time: {cell:?}"
+            );
+            // No figure without its `n`.
+            let fitness = &cell["fitness"];
+            assert!(fitness["n"].as_u64().expect("an n") > 0, "{cell:?}");
+            assert!(fitness["mean"].is_number());
+            assert!(fitness["bootstrap_ci"]["lo"].is_number());
+            assert!(fitness["bootstrap_ci"]["hi"].is_number());
+        }
+        assert!(
+            cells.iter().any(|cell| cell["history"].as_u64() == Some(1)),
+            "one cell changed hands, and its succession is readable from the \
+             response rather than only from the log: {cells:?}"
+        );
+    }
+
+    /// Rule 6, pinned: an unreached cell is **absent**, and so is the cell a
+    /// registered-but-unmeasured Unit sits in. Neither is a row of zeroes, because
+    /// zero is a measurement and "nothing has landed here" is not one.
+    #[test]
+    fn a_cell_nothing_has_reached_is_absent_from_the_archive_rather_than_zero() {
+        let mut service = service();
+        with_search(&mut service);
+        let filled = crate::tests_support::filled_archive();
+        let unscored_cell = filled
+            .view
+            .cell(&filled.unscored)
+            .expect("the unmeasured Unit is in a cell")
+            .to_owned();
+        service.search_snapshot = Some(crate::archive::snapshot(
+            &filled.view,
+            &filled.metric,
+            1_700_000_000_000,
+        ));
+
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        let cells = response.body["cells"].as_array().expect("cells").clone();
+        assert_eq!(
+            cells.len() as u64,
+            response.body["coverage"]["occupied"]
+                .as_u64()
+                .expect("an occupied count"),
+            "the array is the occupied cells and nothing else"
+        );
+        assert!(
+            cells.len() < 1_920,
+            "1917 cells are unreached, and none of them is on this response"
+        );
+        assert!(
+            !cells
+                .iter()
+                .any(|cell| cell["cell"] == json!(unscored_cell)),
+            "an unscored entry never takes a cell, so its cell is unoccupied: \
+             {unscored_cell}"
+        );
+        for cell in &cells {
+            assert_ne!(
+                cell["fitness"],
+                Value::Null,
+                "an occupied cell was taken on evidence: {cell:?}"
+            );
+            assert_ne!(
+                cell["fitness"]["n"],
+                json!(0),
+                "a mean over no runs is not a measurement anybody made: {cell:?}"
+            );
+        }
+    }
+
+    /// `Config::dev` runs no search, so there is no spec, no grid and nothing a
+    /// coverage fraction could be a fraction *of*. The route refuses and names
+    /// what is missing, because a `200` with `{occupied: 0, total: 0}` and an
+    /// empty `cells` is indistinguishable from a real archive nothing has reached
+    /// yet — and the denominator would be invented.
+    #[test]
+    fn a_node_with_no_search_refuses_the_archive_rather_than_inventing_an_empty_one() {
+        let mut service = service();
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 503, "{:?}", response.body);
+        assert!(
+            response.body["error"]["detail"]
+                .as_str()
+                .expect("a detail")
+                .contains("no search is configured"),
+            "the refusal names it: {:?}",
+            response.body
+        );
+        assert!(
+            response.body.get("coverage").is_none(),
+            "nothing on a refusal looks like an archive: {:?}",
+            response.body
+        );
+
+        // A search that declares no archive is a third situation, and a legal
+        // one: the funnel runs and no cell is ever taken.
+        let mut without_archive = service;
+        with_search(&mut without_archive);
+        without_archive
+            .config
+            .search
+            .as_mut()
+            .expect("a search section")
+            .archive = None;
+        let response =
+            without_archive.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 503, "{:?}", response.body);
+        assert!(
+            response.body["error"]["detail"]
+                .as_str()
+                .expect("a detail")
+                .contains("without an archive"),
+            "{:?}",
+            response.body
+        );
+
+        // Configured with one and not yet committed is the last, and resolves on
+        // its own: the next tick publishes a snapshot.
+        let mut service = without_archive;
+        with_search(&mut service);
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 503, "{:?}", response.body);
+        assert!(
+            response.body["error"]["detail"]
+                .as_str()
+                .expect("a detail")
+                .contains("has not published"),
+            "{:?}",
+            response.body
+        );
     }
 
     #[test]

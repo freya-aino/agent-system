@@ -96,6 +96,20 @@ impl S1Error {
         }
     }
 
+    /// The role this refusal would need, where there is one to name.
+    ///
+    /// `code` is `unauthorized` for a missing token and for an insufficient role
+    /// alike, so the only thing that said *which role* was the prose in `detail`:
+    /// a client honouring "always show why" had to read a sentence apart. It is a
+    /// field. `None` where there is no role to name, because an invented one
+    /// would be worse than an absent one.
+    pub fn needs(&self) -> Option<&str> {
+        match self {
+            S1Error::Forbidden { needs, .. } => Some(needs),
+            _ => None,
+        }
+    }
+
     /// Whether a caller should try again. A mutation rejected during a store
     /// outage is retryable; a forbidden one never becomes allowed by retrying.
     pub fn retryable(&self) -> bool {
@@ -169,6 +183,28 @@ mod tests {
                 "so fitness is never penalised for it: {error}"
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_names_the_role_it_would_need_and_nothing_else_invents_one() {
+        assert_eq!(
+            S1Error::Forbidden {
+                detail: "approve".into(),
+                needs: "approver".into()
+            }
+            .needs(),
+            Some("approver")
+        );
+        // A missing token is not a role one may be short of: there is nobody to
+        // compare against yet.
+        assert_eq!(
+            S1Error::Unauthenticated {
+                detail: "this route needs a token".into()
+            }
+            .needs(),
+            None
+        );
+        assert_eq!(S1Error::not_found("promotion", "p-1").needs(), None);
     }
 
     #[test]

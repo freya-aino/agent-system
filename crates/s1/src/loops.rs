@@ -506,6 +506,25 @@ impl Loops {
         self.archive.is_some()
     }
 
+    /// The archive as a value a reader may hold, under the metric its elites were
+    /// decided on.
+    ///
+    /// Published into the service by the writer tick after an archive commit. The
+    /// view stays here: a read handler that locked it would contend with the
+    /// selection step for the one lock a generation needs, and the API is
+    /// synchronous besides. `None` where this population has no archive, or where
+    /// the environment names no metric a cell could have been taken on — in
+    /// neither case is there a snapshot to take, and an empty one would claim an
+    /// archive exists.
+    pub fn archive_snapshot(
+        &self,
+        as_of: agent_contracts::types::Timestamp,
+    ) -> Option<crate::archive::SearchSnapshot> {
+        let view = self.archive.as_ref()?;
+        let metric = self.archive_metric().ok()?;
+        Some(crate::archive::snapshot(view, &metric, as_of))
+    }
+
     /// Whether the candidate is larger than the incumbent, which is part of how a
     /// change is classified.
     fn grew(&self, candidate: &Unit, incumbent: Option<&Unit>) -> bool {

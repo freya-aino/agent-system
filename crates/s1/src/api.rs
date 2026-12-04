@@ -37,6 +37,7 @@ pub enum Route {
     ListBudgets,
     SetBudget(String),
     ListPromotions,
+    GetPromotion(String),
     ApprovePromotion(String),
     RejectPromotion(String),
     ListDeployments,
@@ -49,11 +50,23 @@ pub enum Route {
     QueryEvents,
     /// The SSE variant of the same query.
     SubscribeEvents,
+    /// The QD archive's coverage and the cell each elite holds.
+    ///
+    /// One segment and all of it lowercase, because `routes()` is the published
+    /// surface and the test that enumerates the router brute-forces paths of one
+    /// to three lowercase segments out of this file's own string literals. The
+    /// path literal is written here and nowhere else.
+    Archive,
     ListKillSwitches,
     EngageKillSwitch,
     ReleaseKillSwitch(String),
     /// S2 → S1. The only surface an instance may reach.
     Telemetry,
+    /// Who the caller is, and the action→role table [`admit`] authorizes from.
+    ///
+    /// **For annotation only. It must never be used to hide or disable a
+    /// control** — that is rule 3 in `web/SPEC.md`. See the handler.
+    Me,
     /// The management UI's static assets.
     Asset(String),
     NotFound,
@@ -82,6 +95,7 @@ impl Route {
             ("POST", ["budgets", id]) => Route::SetBudget((*id).to_owned()),
 
             ("GET", ["promotions"]) => Route::ListPromotions,
+            ("GET", ["promotions", id]) => Route::GetPromotion((*id).to_owned()),
             ("POST", ["promotions", id, "approve"]) => Route::ApprovePromotion((*id).to_owned()),
             ("POST", ["promotions", id, "reject"]) => Route::RejectPromotion((*id).to_owned()),
 
@@ -101,11 +115,15 @@ impl Route {
             ("GET", ["events"]) => Route::QueryEvents,
             ("GET", ["events", "subscribe"]) => Route::SubscribeEvents,
 
+            ("GET", ["archive"]) => Route::Archive,
+
             ("GET", ["killswitch"]) => Route::ListKillSwitches,
             ("POST", ["killswitch"]) => Route::EngageKillSwitch,
             ("DELETE", ["killswitch", id]) => Route::ReleaseKillSwitch((*id).to_owned()),
 
             ("POST", ["telemetry"]) => Route::Telemetry,
+
+            ("GET", ["me"]) => Route::Me,
 
             ("GET", []) => Route::Asset("index.html".to_owned()),
             ("GET", segments) if !segments.is_empty() => Route::Asset(segments.join("/")),
@@ -126,14 +144,17 @@ impl Route {
             | Route::ListJobs
             | Route::ListBudgets
             | Route::ListPromotions
+            | Route::GetPromotion(_)
             | Route::ListDeployments
             | Route::DeploymentMembers(_)
             | Route::DeploymentFunctions(_)
             | Route::GetPolicy
             | Route::QueryEvents
             | Route::SubscribeEvents
+            | Route::Archive
             | Route::ListKillSwitches
             | Route::Asset(_)
+            | Route::Me
             | Route::NotFound
             // Telemetry is authenticated by the envelope's own signature against a
             // registered instance key, which is a stronger check than a role: the
@@ -194,16 +215,29 @@ impl ApiResponse {
         }
     }
 
+    /// The error body: `{code, detail, retryable}`, plus `needs` where the
+    /// refusal has a role to name.
+    ///
+    /// `needs` is a **sibling field** rather than prose. `code` is `unauthorized`
+    /// for a missing token and for an insufficient role alike, so a client that
+    /// honours "always show why" had to find the role by matching a sentence in
+    /// `detail` — and a sentence is not an interface. The field is additive and
+    /// optional: a reader that only knows the three fields reads them unchanged,
+    /// and nothing emits `needs` where there is no role to name.
     pub fn error(error: &S1Error) -> ApiResponse {
+        let mut body = json!({
+            "error": {
+                "code": error.code(),
+                "detail": format!("{error}"),
+                "retryable": error.retryable(),
+            }
+        });
+        if let Some(needs) = error.needs() {
+            body["error"]["needs"] = json!(needs);
+        }
         ApiResponse {
             status: error.status(),
-            body: json!({
-                "error": {
-                    "code": error.code(),
-                    "detail": format!("{error}"),
-                    "retryable": error.retryable(),
-                }
-            }),
+            body,
             content_type: "application/json",
         }
     }
@@ -325,6 +359,11 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("post", "/budgets/{id}", Route::SetBudget(String::new())),
         ("get", "/promotions", Route::ListPromotions),
         (
+            "get",
+            "/promotions/{id}",
+            Route::GetPromotion(String::new()),
+        ),
+        (
             "post",
             "/promotions/{id}/approve",
             Route::ApprovePromotion(String::new()),
@@ -359,6 +398,7 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("post", "/policy", Route::PutPolicy),
         ("get", "/events", Route::QueryEvents),
         ("get", "/events/subscribe", Route::SubscribeEvents),
+        ("get", "/archive", Route::Archive),
         ("get", "/killswitch", Route::ListKillSwitches),
         ("post", "/killswitch", Route::EngageKillSwitch),
         (
@@ -367,6 +407,7 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
             Route::ReleaseKillSwitch(String::new()),
         ),
         ("post", "/telemetry", Route::Telemetry),
+        ("get", "/me", Route::Me),
     ]
 }
 
@@ -439,6 +480,15 @@ mod tests {
             Route::ReleaseKillSwitch("ks-1".into())
         );
         assert_eq!(Route::parse("POST", "/telemetry"), Route::Telemetry);
+        assert_eq!(
+            Route::parse("GET", "/promotions/p-1"),
+            Route::GetPromotion("p-1".into())
+        );
+        assert_eq!(
+            Route::parse("GET", "/me"),
+            Route::Me,
+            "a route, not a file the asset fallback would look for"
+        );
         assert_eq!(Route::parse("GET", "/"), Route::Asset("index.html".into()));
         assert_eq!(
             Route::parse("GET", "/assets/app.js"),
@@ -506,6 +556,32 @@ mod tests {
 
         let err = admit(&Route::ListPromotions, None, &json!({})).unwrap_err();
         assert_eq!(err.status(), 401);
+    }
+
+    /// The archive is the richest data in the system and had no route at all, so
+    /// an operator could not see cell coverage. It is a **read**: nothing about
+    /// looking at an archive changes it, and like every other read it needs a
+    /// token.
+    #[test]
+    fn the_archive_is_a_read_that_needs_a_token_and_a_viewer_may_perform_it() {
+        assert_eq!(Route::parse("GET", "/archive"), Route::Archive);
+        assert_eq!(
+            Route::parse("POST", "/archive"),
+            Route::NotFound,
+            "a cell is taken by the writer under the shard's fence, never by a caller"
+        );
+        assert_eq!(Route::Archive.action(), Action::Read);
+        assert!(!Route::Archive.mutating());
+        assert!(
+            !Route::Archive.public(),
+            "everything but the health route, the document and the assets needs a token"
+        );
+
+        let err = admit(&Route::Archive, None, &json!({})).unwrap_err();
+        assert_eq!(err.status(), 401);
+        let admitted = admit(&Route::Archive, Some(&human(Role::Viewer)), &json!({})).unwrap();
+        assert_eq!(admitted.idempotency_key, None, "a read carries no key");
+        assert!(admitted.actor.is_some(), "every call is attributed");
     }
 
     #[test]
@@ -750,17 +826,53 @@ mod tests {
         }
     }
 
+    /// The error body is `{code, detail, retryable}`, and a refusal with a role to
+    /// name carries it as a fourth field rather than only inside the prose.
+    ///
+    /// `code` is `unauthorized` for 401 and 403 alike, so "always show why" used to
+    /// mean matching a sentence. The field is additive: the three that were always
+    /// there are unchanged, and it is absent — not empty, not `"none"` — where
+    /// there is no role to name.
     #[test]
-    fn an_error_response_says_whether_to_retry() {
+    fn an_error_response_says_whether_to_retry_and_names_the_role_it_would_need() {
         let response = ApiResponse::error(&S1Error::Overloaded {
             detail: "shard".into(),
         });
         assert_eq!(response.status, 429);
+        assert_eq!(response.body["error"]["code"], json!(ErrorCode::Overloaded));
+        assert_eq!(response.body["error"]["detail"], "overloaded: shard");
         assert_eq!(response.body["error"]["retryable"], true);
+        assert!(
+            response.body["error"].get("needs").is_none(),
+            "a shed request is nobody's permission problem"
+        );
+
         let response = ApiResponse::error(&S1Error::Forbidden {
-            detail: "x".into(),
+            detail: "issue_policy needs a higher role".into(),
             needs: "admin".into(),
         });
+        assert_eq!(response.status, 403);
+        assert_eq!(
+            response.body["error"]["code"],
+            json!(ErrorCode::Unauthorized)
+        );
         assert_eq!(response.body["error"]["retryable"], false);
+        assert_eq!(
+            response.body["error"]["needs"], "admin",
+            "read as a field, not matched out of the sentence beside it"
+        );
+
+        // 401 shares the code and has no role to name: there is nobody to compare
+        // against yet.
+        let response = ApiResponse::error(&S1Error::Unauthenticated {
+            detail: "this route needs a token".into(),
+        });
+        assert_eq!(response.status, 401);
+        assert_eq!(
+            response.body["error"]["code"],
+            json!(ErrorCode::Unauthorized),
+            "which is why `needs` is what tells the two apart for a reader"
+        );
+        assert!(response.body["error"].get("needs").is_none());
     }
 }

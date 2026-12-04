@@ -1,0 +1,57 @@
+{
+  "adoption": {
+    "adopted_by": [],
+    "pending": [],
+    "version": 1
+  },
+  "diff": [],
+  "draft": {
+    "capacity": {
+      "front_reserve": 0.8,
+      "internal_max": 0.2,
+      "internal_min": 0.0,
+      "preempt_grace_ms": 1000,
+      "shadow_share": 0.05,
+      "slo": {
+        "metric": "ttft_ms",
+        "target_p99": 2000.0
+      }
+    },
+    "deployments": [
+      {
+        "root": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+        "share": 1.0,
+        "state": "active"
+      }
+    ],
+    "edited_at": 1700000003000,
+    "edited_by": "dev-admin"
+  },
+  "in_force": {
+    "capacity": {
+      "front_reserve": 0.8,
+      "internal_max": 0.2,
+      "internal_min": 0.0,
+      "preempt_grace_ms": 1000,
+      "shadow_share": 0.05,
+      "slo": {
+        "metric": "ttft_ms",
+        "target_p99": 2000.0
+      }
+    },
+    "deployments": [
+      {
+        "root": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+        "share": 1.0,
+        "state": "active"
+      }
+    ],
+    "issued_at": 1700000003000,
+    "policy_id": "sha256:096dcd2e160709ff8c699b414e11ca833d789f64d9821adbf838633da064b3e1",
+    "signature": {
+      "key_id": "policy-s1-dev",
+      "sig": "806ffa881d75c115f82d07cb50ce0348740c72075d572baa54e56332f42bb0a7"
+    },
+    "version": 1
+  }
+}
