@@ -1,2 +1,6 @@
 node_modules/
 dist/
+
+# Playwright: a report and the traces of a failed run are outputs, not sources.
+playwright-report/
+test-results/

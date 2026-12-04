@@ -1,10 +1,13 @@
 # The gate docs/roadmap.md's "each milestone ends green with tests" has always
-# asserted and nothing has ever checked. Three jobs:
+# asserted and nothing has ever checked. The jobs:
 #
 #   workspace  the suite that needs nothing external — the floor, on every push
 #   compose    C4's durable backends against the real stack, which is the only
 #              way the Postgres/S3/Qdrant code paths are exercised at all
-#   web        the SPA build, so "unbuilt" stops being the normal state
+#   web        the SPA build and its mocked browser tier, so "unbuilt" stops
+#              being the normal state
+#   web-live   the same browser against the real binary, as a smoke test
+#   scope      decides whether web-live runs on this event at all
 #
 # The toolchain is whatever rust-toolchain.toml pins; rustup honours the file, so
 # no version is repeated here and the two cannot drift.
@@ -28,6 +31,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
+      # The browser tier's mocks are only worth anything if they answer what the
+      # service answers. This test is what pins them to it, and it needs nothing
+      # the lines above have not already built.
+      - run: cargo test -p agent-s1 --test web_fixtures
 
   # The store's own integration tests. They are `#[ignore]`d by default because a
   # box without the stack would fail them for the wrong reason; here the stack is
@@ -77,12 +84,99 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      # `npm ci` once a lockfile is committed; until then the four direct deps are
-      # exact in package.json and the transitive tree is resolved fresh.
-      - run: npm install
+      - run: npm ci
       - run: npm run check
       - run: npm run build
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
           path: web/dist
+      # The mocked tier: the real browser against fixture responses, so it needs no
+      # Rust toolchain and no running service. Chromium only — this suite asserts
+      # what the interface shows, not what each engine renders.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-report
+          path: web/playwright-report
+          # The report only exists when Playwright wrote one; a green run that
+          # wrote nothing is not a CI failure.
+          if-no-files-found: ignore
+
+  # The live tier runs the same browser against the real binary serving the real
+  # build, which is the only thing that catches an asset path or an auth header
+  # that only the dev proxy was making work. It is a smoke test and must not become
+  # the suite: it runs on master and, on a pull request, only when `web/` or
+  # `crates/s1/` changed. This job decides that, because a workflow-level `paths:`
+  # filter would gate the whole file.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      live: ${{ steps.q.outputs.live }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: q
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE...$HEAD" \
+              | grep -qE '^(web/|crates/s1/)'; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # `needs: workspace` is not an ordering preference: a workspace that does not
+  # compile would fail this job slowly and in a browser, where the cause is hard to
+  # read. It also means the Rust cache is already warm when this starts.
+  web-live:
+    needs: [workspace, scope]
+    if: needs.scope.outputs.live == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cargo build -p agent-s1
+      - name: Build the interface
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      # The dev profile needs nothing external, and `AGENT_S1_WEB_ROOT` is what
+      # makes the binary serve the build that was just produced rather than the
+      # "not built yet" page.
+      - name: Start S1 over the build
+        env:
+          AGENT_S1_WEB_ROOT: ${{ github.workspace }}/web/dist
+        run: |
+          mkdir -p "$RUNNER_TEMP/s1"
+          ./target/debug/agent-s1 --dev "$RUNNER_TEMP/s1" &
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "s1 did not answer /healthz within 60s" >&2
+          exit 1
+      - run: npm run test:e2e:live
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-live-report
+          path: web/playwright-report
+          if-no-files-found: ignore

@@ -1,0 +1,170 @@
+// Rule 1 (no bare numbers) and rule 6 (absent, not zero).
+//
+// A mean over three runs and a mean over three hundred are different claims, so a
+// figure without its `n` is not a measurement and is not rendered as one. And an
+// unoccupied cell, a withheld row, a gate nothing has run and a member with no `n`
+// are all *absent*. Zero is a measurement; printing it where there is no
+// measurement is the one mistake that cannot be noticed from the screen.
+//
+// The golden fixtures are the schema; each case below is composed out of one, since
+// a well-evidenced dev fixture has none of these absences in it. The shapes are the
+// service's, the absences are the test's.
+import { expect, test } from '@playwright/test'
+import { fixture, mockS1, openView } from '../support/s1.js'
+
+const golden = fixture('members')
+const FRONT = golden.members.find((m) => m.exposure === 'front').member
+const INTERNAL = golden.members.find((m) => m.exposure !== 'front').member
+
+/** The golden members, with `change` applied to the internal cohort's member. */
+function members(change) {
+  return {
+    members: golden.members.map((member) =>
+      member.exposure === 'front' ? member : { ...member, ...change(member) },
+    ),
+  }
+}
+
+/** The table row for one member, found by the full hash in its title. */
+function memberRow(page, hash) {
+  return page.locator('tr').filter({ has: page.locator(`code[title="${hash}"]`) })
+}
+
+test('a live fitness with no n renders "no evidence", never a number', async ({ page }) => {
+  // The member is being measured; nothing has come back yet. `n` is absent, and so
+  // the mean is not a mean of anything.
+  const noEvidence = members((member) => ({
+    fitness: member.fitness.map((record) => ({ ...record, n: null, distribution: null })),
+  }))
+  await mockS1(page, { members: noEvidence })
+  await openView(page, 'swarms')
+
+  const row = memberRow(page, INTERNAL)
+  await expect(row).toBeVisible()
+  await expect(row.getByText('no evidence')).toHaveCount(1)
+  // `Distribution.svelte` refuses to draw it, and says why rather than drawing a
+  // zero or an em dash that could be read as "nothing happened".
+  await expect(row.locator('.missing')).toHaveAttribute(
+    'title',
+    'a figure with no n is not a measurement',
+  )
+  await expect(row.locator('.dist')).toHaveCount(0)
+})
+
+test('a figure with its n renders both, and the interval travels with the mean', async ({
+  page,
+}) => {
+  await mockS1(page)
+  await openView(page, 'swarms')
+
+  const row = memberRow(page, FRONT)
+  await expect(row.locator('.dist strong')).toHaveText('0.820')
+  await expect(row.locator('.dist .n')).toHaveText('n=120')
+  // The interval is the part that says what the mean is worth.
+  await expect(row.locator('.dist .ci')).toHaveText('[0.800, 0.840]')
+})
+
+test('an n below twenty is marked, so confidence tracks the evidence', async ({ page }) => {
+  const thin = members((member) => ({
+    fitness: member.fitness.map((record) => ({
+      ...record,
+      n: 7,
+      distribution: { ...record.distribution, n: 7 },
+    })),
+  }))
+  await mockS1(page, { members: thin })
+  await openView(page, 'swarms')
+
+  await expect(memberRow(page, INTERNAL).locator('.dist .n.thin')).toHaveText('n=7')
+  // And the well-evidenced one is not marked: a marker on everything marks nothing.
+  await expect(memberRow(page, FRONT).locator('.dist .n.thin')).toHaveCount(0)
+})
+
+test('a gate with no result is a row, not a vanishing', async ({ page }) => {
+  await mockS1(page)
+  await openView(page, 'promotions')
+
+  const gates = page.locator('table.effect').first().locator('tbody tr')
+  // Three gates, one of which nothing has run. A panel showing only the gates that
+  // answered would show a pass beside a "blocked by" line nobody could reconcile
+  // with it — and the gate with no result is precisely why the verdict is
+  // inconclusive.
+  await expect(gates).toHaveCount(3)
+  const cost = gates.filter({ hasText: 'cost' })
+  await expect(cost).toHaveCount(1)
+  await expect(cost).toContainText('not run')
+  await expect(page.getByText('blocked by: cost: no result')).toBeVisible()
+})
+
+test('a gate with no result shows no statistic and no threshold, not zeros', async ({
+  page,
+}) => {
+  await mockS1(page)
+  await openView(page, 'promotions')
+
+  const cost = page
+    .locator('table.effect')
+    .first()
+    .locator('tbody tr')
+    .filter({ hasText: 'cost' })
+  const cells = await cost.locator('td').allInnerTexts()
+  // `statistic`, `threshold` and `n`: absent with a reason, and nowhere a 0.000
+  // that would read as a measured cost of nothing.
+  expect(cells[2].trim()).toBe('—')
+  expect(cells[3].trim()).toBe('—')
+  expect(cells[4].trim()).toBe('no evidence')
+  expect(cells.join(' ')).not.toMatch(/\b0(\.0+)?\b/)
+})
+
+test('a withheld share and an unoccupied slot render absent, never as 0%', async ({
+  page,
+}) => {
+  // A row withheld under the k-anonymity floor arrives with its figures missing,
+  // which is `obs::scrub`'s suppression semantics. Zero per cent of traffic and
+  // "we are not telling you" are different facts about a member.
+  const withheld = {
+    members: golden.members.map((member) => ({ ...member, slot: null, share: null })),
+  }
+  await mockS1(page, { members: withheld })
+  await openView(page, 'swarms')
+
+  const row = memberRow(page, FRONT)
+  await expect(row.locator('td').nth(1)).toHaveText('—')
+  await expect(row.locator('td').nth(2)).toHaveText('—')
+})
+
+test('with every numeric field nulled, no bare numeral is rendered anywhere', async ({
+  page,
+}) => {
+  // The strongest form of rules 1 and 6: a read model that measured nothing must
+  // produce a page with nothing numeric on it. A single digit means some component
+  // substituted a default for an absence.
+  //
+  // The hashes here are the only departure from the golden fixture, and they are
+  // digit-free on purpose: an identifier is not a figure, and a test that could not
+  // tell them apart would prove nothing.
+  const hash = (letter) => `sha256:${letter.repeat(64)}`
+  const nulled = {
+    members: golden.members.map((member, index) => ({
+      ...member,
+      member: hash(index === 0 ? 'a' : 'b'),
+      slot: null,
+      share: null,
+      requests_by_class: {},
+      preempted: null,
+      fitness: member.fitness.map(() => ({
+        metric: hash('c'),
+        n: null,
+        distribution: null,
+      })),
+    })),
+  }
+  await mockS1(page, { members: nulled })
+  await openView(page, 'swarms')
+
+  await expect(page.locator('main .missing').first()).toBeVisible()
+  // Scoped to `main`: the feed indicator reports the log cursor, which is a
+  // sequence and not a measurement of anything.
+  const rendered = await page.locator('main').innerText()
+  expect(rendered).not.toMatch(/[0-9]/)
+})

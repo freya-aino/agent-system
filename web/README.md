@@ -3,8 +3,8 @@
 Svelte + Vite, served by the S1 binary as static assets. S2 has no UI.
 
 ```sh
-npm install          # exact versions; see DEPS.md
-npm run dev          # proxies to S1 on 127.0.0.1:8080
+npm ci               # the lockfile is committed; see DEPS.md
+npm run dev          # proxies every non-Vite path to S1 on 127.0.0.1:8080
 npm run build        # emits dist/
 ```
 
@@ -15,6 +15,31 @@ AGENT_S1_WEB_ROOT=$PWD/dist cargo run -p agent-s1 -- --dev /tmp/s1
 ```
 
 Until it is built, S1 serves a page saying so rather than a blank 404.
+
+`dist/` is gitignored. A build is produced by whoever is running the thing — there
+is no committed build, so a stale one cannot be what you are looking at.
+
+## Tests
+
+Three tiers, cheapest first.
+
+```sh
+cargo test -p agent-s1 --test web_fixtures   # the mocks still match the service
+npm run test:e2e                             # browser, mocked responses
+npm run test:e2e:live                        # browser, real binary
+```
+
+The fixture test is the one that makes the mocked tier worth running: a browser
+test against fixtures only proves what the interface does with *those* answers, so
+the fixtures are checked against S1's own schemas in Rust. The mocked tier then
+asserts the rules in `SPEC.md` — absent is not zero, no figure without `n`, a
+refusal is rendered rather than guessed at — because a mock can produce the refusal
+and the thin sample on demand, which a live service will not do to order.
+
+The live tier is a smoke test, not a second suite: it serves `dist/` from the real
+binary and walks the views, which is what catches an asset path or an auth header
+that only the dev proxy was making work. It needs a built `dist/` and a running
+`agent-s1`; CI runs it on master and on changes under `web/` or `crates/s1/`.
 
 ## What the views are for
 

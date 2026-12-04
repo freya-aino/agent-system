@@ -10,7 +10,7 @@ discipline applies — a dependency is justified in one line or it is not added.
 | 2 | `vite` | 5.4.11 | The build. One config, no plugin stack, and a dev server that proxies to S1 so the UI is developed against the real API rather than a mock. |
 | 3 | `@sveltejs/vite-plugin-svelte` | 3.1.2 | Joins the two above. Not optional; not a separate decision. |
 | 4 | `svelte-check` | 3.8.6 | Type and template checking in CI. Dev-only, never shipped. |
-| 5 | `@playwright/test` | *pending* | The only way to check the rules this interface exists to enforce: that a refusal is *rendered* rather than guessed at, and that no figure appears without its `n`. Dev-only, never shipped. The exact version is filled in when it is installed — this row is the approval, not the install. |
+| 5 | `@playwright/test` | 1.65.2 | The only way to check the rules this interface exists to enforce: that a refusal is *rendered* rather than guessed at, and that no figure appears without its `n`. Dev-only, never shipped. Runs against the built bundle, so the artifact under test is the one S1 serves. |
 
 **Runtime dependencies: none.** Every version is exact rather than a range, for the
 same reason the Rust manifests pin: a build that resolves differently on another
