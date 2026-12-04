@@ -1,0 +1,257 @@
+/* The design system.
+ *
+ * The direction is the category standard, taken deliberately over six distinctive
+ * alternatives, with Grafana/Honeycomb/Datadog and Temporal/Prefect as the craft
+ * bar (PRODUCT.md). So there is nothing novel here on purpose: an operator should
+ * know where everything is before they notice anything. What a conventional console
+ * is usually missing is not invention, it is finish — so this file spends its effort
+ * on the scale, the roles and the browser surfaces rather than on a look.
+ *
+ * Dark-first, from the use scene and not from the category: a desk, a large monitor,
+ * watched for long stretches while the loop runs. A light theme is here because some
+ * people work in a bright room, not as a toggle for its own sake.
+ *
+ * **Colour does three jobs and no others.** State (bad/warn/ok), one accent for
+ * selection and the primary action, and a data ramp that applies to *occupied* cells
+ * only. Nothing else is coloured, because on a screen holding 1,920 marks every
+ * additional hue is a claim the reader has to decode.
+ */
+
+:root {
+  color-scheme: dark light;
+
+  /* Surfaces. Three depths, not five: a console that needs a fourth has a nesting
+     problem, and nested cards are always the wrong container. */
+  --bg: #0e1116;
+  --surface: #151a21;
+  --surface-2: #1b212a;
+  --line: #262e3a;
+  --line-strong: #36414f;
+
+  /* Text. Secondary is tinted from the ground rather than greyed, so it still
+     belongs to the surface it sits on. */
+  --fg: #e6eaf0;
+  --fg-2: #a3aec0;
+  --fg-3: #717e92;
+
+  /* State. Each owns exactly one meaning and is never used decoratively. */
+  --bad: #f2555a;
+  --bad-dim: #3a1f24;
+  --warn: #e0a33a;
+  --warn-dim: #392e18;
+  --ok: #3fb27f;
+  --ok-dim: #16301f;
+
+  /* One accent: selection, focus, the primary action. */
+  --accent: #4c8dff;
+  --accent-dim: #16273f;
+  --accent-fg: #ffffff;
+
+  /* The data ramp. Occupied cells only — an unreached cell is NOT the bottom of
+     this ramp, it is outside it entirely (SPEC.md rule 6). Five steps, because a
+     continuous ramp invites reading precision that an n of 7 cannot support. */
+  --d1: #1d3a5c;
+  --d2: #27557f;
+  --d3: #3272a1;
+  --d4: #4f9bc4;
+  --d5: #86c5e0;
+
+  /* Type. One family for prose, one for data. Monospace is here for hashes, cell
+     keys and measurements — never as a costume for "technical". */
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --t-xs: 11px;
+  --t-sm: 12px;
+  --t-base: 13px;
+  --t-md: 15px;
+  --t-lg: 19px;
+  --t-xl: 26px;
+  --t-2xl: 40px;
+
+  /* Space. A 4px base, so tight groups and generous separation are both expressible
+     without inventing values at the call site. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+
+  /* One shadow, with an offset and a soft blur. A zero-offset halo is decoration. */
+  --shadow: 0 2px 8px rgb(0 0 0 / 0.35), 0 1px 2px rgb(0 0 0 / 0.25);
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The light theme is declared once, as a custom property set, and applied from two
+   places: the system preference when nothing is pinned, and an explicit pin. Two
+   copies of these values would drift the moment one is edited. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    --bg: #f7f8fa;
+    --surface: #ffffff;
+    --surface-2: #f0f2f6;
+    --line: #dfe3ea;
+    --line-strong: #c3cad6;
+    --fg: #161b22;
+    --fg-2: #4c5566;
+    --fg-3: #6b7587;
+    --bad: #c42a30;
+    --bad-dim: #fdeaea;
+    --warn: #96650a;
+    --warn-dim: #fdf3e0;
+    --ok: #1d7a52;
+    --ok-dim: #e6f4ec;
+    --accent: #1f62d6;
+    --accent-dim: #e7effd;
+    --d1: #cfe0ef;
+    --d2: #a8c8e2;
+    --d3: #6fa6cd;
+    --d4: #3f7fae;
+    --d5: #1d5580;
+    --shadow: 0 1px 3px rgb(16 24 40 / 0.1), 0 1px 2px rgb(16 24 40 / 0.06);
+  }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f0f2f6;
+  --line: #dfe3ea;
+  --line-strong: #c3cad6;
+  --fg: #161b22;
+  --fg-2: #4c5566;
+  --fg-3: #6b7587;
+  --bad: #c42a30;
+  --bad-dim: #fdeaea;
+  --warn: #96650a;
+  --warn-dim: #fdf3e0;
+  --ok: #1d7a52;
+  --ok-dim: #e6f4ec;
+  --accent: #1f62d6;
+  --accent-dim: #e7effd;
+  --d1: #cfe0ef;
+  --d2: #a8c8e2;
+  --d3: #6fa6cd;
+  --d4: #3f7fae;
+  --d5: #1d5580;
+  --shadow: 0 1px 3px rgb(16 24 40 / 0.1), 0 1px 2px rgb(16 24 40 / 0.06);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* ——— the surfaces nobody draws ———
+ *
+ * Selection, the caret, scrollbars, focus rings and the numerals in a table all ship
+ * with browser defaults that belong to no design system. On a console this dense,
+ * they are most of what the eye actually touches. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+::selection {
+  background: var(--accent-dim);
+  color: var(--fg);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 99px;
+  border: 2px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--fg-3);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: var(--t-base);
+  line-height: 1.5;
+  caret-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Every figure in this product is compared against another figure, so numerals are
+   tabular everywhere rather than at the call sites that remember. */
+body,
+table,
+input,
+select,
+button {
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+code,
+kbd,
+samp {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+h1 {
+  font-size: var(--t-lg);
+}
+h2 {
+  font-size: var(--t-md);
+}
+h3 {
+  font-size: var(--t-base);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

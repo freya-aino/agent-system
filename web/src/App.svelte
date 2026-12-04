@@ -1,18 +1,26 @@
 <script>
-  // The shell: a token, five views, and a live event strip.
+  // The shell: a token, six views, and the live feed indicator.
   //
   // Deliberately plain. Every number on these pages is the service's, every
   // permission decision is the service's, and the UI's whole job is to show the
   // trade-offs the system is making without flattening them into a score.
+  //
+  // The feed is read once, here, as a store (`lib/stores/feed.js`). One reader for
+  // the page: a second would hold a second cursor, and "am I seeing events at all"
+  // would have two answers.
+  import Archive from './views/Archive.svelte'
   import Served from './views/Served.svelte'
   import Swarms from './views/Swarms.svelte'
   import Promotions from './views/Promotions.svelte'
   import Allocation from './views/Allocation.svelte'
   import Capacity from './views/Capacity.svelte'
   import Operations from './views/Operations.svelte'
-  import { health, setToken, token, subscribe } from './lib/api.js'
+  import Refusal from './lib/components/Refusal.svelte'
+  import { health, setToken, token } from './lib/api.js'
+  import { acknowledgeLag, feed, isBoundary, start, stopFeed, WINDOW } from './lib/stores/feed.js'
 
   const views = [
+    ['archive', 'Archive', Archive],
     ['served', 'Served surface', Served],
     ['swarms', 'Swarms', Swarms],
     ['promotions', 'Promotions', Promotions],
@@ -21,92 +29,109 @@
     ['operations', 'Operations', Operations],
   ]
 
-  let current = (location.hash || '#served').slice(1)
+  let current = (location.hash || '#archive').slice(1)
   let entered = token()
+  /** @type {any} */
   let status = null
-  let events = []
-  let feedError = null
-  let feed = { connected: false, cursor: 0, lagged: false, oldest: null }
+  /** @type {any} */
+  let refusal = null
 
   function go(name) {
     current = name
     location.hash = `#${name}`
   }
 
-  // The live strip. Events only — no payloads, because a `no_sample` run has none
-  // and there is no privileged view that would show one anyway.
+  // The strip shows the tail of the feed. Events only — no payloads, because a
+  // `no_sample` run has none and there is no privileged view that would show one
+  // anyway.
   //
-  // Restarted whenever the token changes: the feed is an authenticated read now, so
-  // a session that begins without a token is refused, and waiting out the reader's
-  // backoff would make entering one look like it had not worked.
-  let stop = null
-
-  function listen() {
-    if (stop) stop()
-    events = []
-    stop = subscribe(
-      (event) => {
-        events = [event, ...events].slice(0, 12)
-        feedError = null
-      },
-      (error) => {
-        feedError = error.message || 'the event feed dropped; the reader will retry'
-      },
-      (next) => {
-        feed = next
-        if (next.connected) feedError = null
-      },
-    )
-  }
-
+  // The reader is restarted whenever the token changes: the feed is an
+  // authenticated read, so a session that begins without a token is refused, and
+  // waiting out the reader's backoff would make entering one look like it had not
+  // worked.
   async function connect() {
     setToken(entered)
+    refusal = null
     try {
       status = await health()
     } catch (error) {
-      status = { ok: false, error: error.message }
+      // `/healthz` is public, so a refusal here is the service, not the token.
+      status = null
+      refusal = error
     }
-    listen()
+    start()
   }
 
   connect()
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', () => stop && stop())
+    window.addEventListener('beforeunload', () => stopFeed())
     window.addEventListener('hashchange', () => {
-      current = (location.hash || '#served').slice(1)
+      current = (location.hash || '#archive').slice(1)
     })
   }
 
+  let feedOpen = false
+
   $: view = views.find(([name]) => name === current) ?? views[0]
+  // The tail, not the window. Twelve lines in a 20rem column; the rest of the 1000
+  // the ring holds are Audit's to show, which is why this says which it is.
+  $: tail = $feed.lines.slice(0, 12)
 </script>
 
 <header class="top">
-  <h1>agent-system</h1>
-  <nav>
-    {#each views as [name, label]}
-      <button class:active={name === current} on:click={() => go(name)}>{label}</button>
-    {/each}
-  </nav>
+  <span class="brand">agent-system</span>
+
   <div class="session">
-    <input
-      type="password"
-      placeholder="token"
-      bind:value={entered}
-      on:change={connect}
-    />
+    <!-- Whether the feed is connected, and where it has read to. A quiet system and
+         a broken feed are indistinguishable in a list that is merely empty, so the
+         shell says which this is whatever view is open. -->
+    <button
+      class="feedstate"
+      class:live={$feed.connected}
+      class:lagged={$feed.lagged}
+      aria-expanded={feedOpen}
+      on:click={() => (feedOpen = !feedOpen)}
+    >
+      <i class="pip"></i>
+      {$feed.connected ? `live · ${$feed.cursor}` : 'reconnecting'}
+      {#if $feed.lagged}· behind{/if}
+    </button>
+
     {#if status}
       {#if status.ok}
-        <span class="ok" title={`node ${status.node}`}>
+        <span class="profile" title={`node ${status.node}`}>
           {status.profile}{status.needs_external_services ? '' : ' · self-contained'}
         </span>
       {:else}
-        <span class="error">{status.error ?? 'unhealthy'}</span>
+        <span class="bad">unhealthy</span>
       {/if}
     {/if}
+
+    <input
+      type="password"
+      placeholder="token"
+      aria-label="session token"
+      bind:value={entered}
+      on:change={connect}
+    />
   </div>
 </header>
 
+<nav aria-label="views">
+  {#each views as [name, label]}
+    <a
+      href={`#${name}`}
+      class:on={name === current}
+      aria-current={name === current ? 'page' : undefined}
+      on:click={() => go(name)}>{label}</a
+    >
+  {/each}
+</nav>
+
+<!-- Shell chrome, not view content: a kill switch is engaged against the whole
+     deployment, not against whatever is on screen, and a view's own area should hold
+     only what that view is answering. -->
 {#if status && status.kill_switches > 0}
   <p class="banner">
     {status.kill_switches} kill switch{status.kill_switches === 1 ? '' : 'es'} engaged.
@@ -115,196 +140,280 @@
 {/if}
 
 <main>
+  <!-- A refusal is rendered, never guessed at. -->
+  <Refusal error={refusal} act="read /healthz" retry={connect} />
   <svelte:component this={view[2]} />
 </main>
 
-<aside>
-  <h3>
-    Recent events
-    <!-- Whether the feed is connected, because a quiet system and a broken feed
-         look identical in a list that is simply empty. -->
-    <span class="feed" class:live={feed.connected}>
-      {feed.connected ? `live · ${feed.cursor}` : 'reconnecting'}
-    </span>
-  </h3>
-  {#if feed.lagged}
-    <p class="error">
-      Fell behind the window{feed.oldest != null ? ` (oldest ${feed.oldest})` : ''}. What
-      came before is the store's to answer, not this feed's.
+{#if feedOpen}
+  <aside aria-label="recent events">
+    <header>
+      <h2>Recent events</h2>
+      <button class="close" on:click={() => (feedOpen = false)} aria-label="close">×</button>
+    </header>
+    {#if $feed.lagged}
+      <p class="bad">
+        Fell behind the window{$feed.oldest != null ? ` (oldest ${$feed.oldest})` : ''}. What
+        came before is the store's to answer, not this feed's.
+        <button on:click={acknowledgeLag}>acknowledge</button>
+      </p>
+    {/if}
+    {#if $feed.error}
+      <p class="muted">{$feed.error}</p>
+    {/if}
+    {#if !tail.length}
+      <p class="muted">Nothing yet.</p>
+    {:else}
+      <ul>
+        {#each tail as line}
+          {#if isBoundary(line)}
+            <!-- An explicit boundary, never a silent gap. -->
+            <li class="boundary">
+              events were evicted here{line.oldest != null ? ` — oldest held ${line.oldest}` : ''}
+            </li>
+          {:else}
+            <li>
+              <code>{line.kind}</code>
+              <span class="muted">{line.shard}#{line.seq}</span>
+            </li>
+          {/if}
+        {/each}
+      </ul>
+    {/if}
+    <p class="muted small">
+      The newest of the last {WINDOW} events — a window, not the history; Audit holds
+      the rest. A <code>no_sample</code> run shows content-free fields only, for every
+      role including admin, because the payload does not exist.
     </p>
-  {/if}
-  {#if feedError}
-    <p class="muted">{feedError}</p>
-  {/if}
-  {#if !events.length}
-    <p class="muted">Nothing yet.</p>
-  {:else}
-    <ul>
-      {#each events as event}
-        <li>
-          <code>{event.kind}</code>
-          <span class="muted">{event.shard}#{event.seq}</span>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-  <p class="muted small">
-    Payloads appear only where one was kept and has not expired. A
-    <code>no_sample</code> run shows content-free fields only — for every role,
-    including admin, because the payload does not exist.
-  </p>
-</aside>
+  </aside>
+{/if}
 
 <style>
-  :global(:root) {
-    --fg: #15181c;
-    --bg: #fbfbfc;
-    --muted: #6a7280;
-    --line: #dcdfe4;
-    --chip: #eceef2;
-    --accent: #2b5fd9;
-    --warn: #9a6400;
-    --bad: #b3261e;
-    --ok: #1a7f37;
-    color-scheme: light dark;
-  }
-  @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --fg: #e6e8eb;
-      --bg: #14171a;
-      --muted: #9aa3ad;
-      --line: #2c3238;
-      --chip: #22272c;
-      --accent: #7aa2f7;
-      --warn: #d9a400;
-      --bad: #f06a60;
-      --ok: #4cc26a;
-    }
-  }
-  :global(body) {
-    margin: 0;
-    font: 14px/1.5 system-ui, sans-serif;
-    color: var(--fg);
-    background: var(--bg);
+  /* The shell: a header, a nav rail, the view, and the feed as a drawer.
+   *
+   * The feed used to be a permanent 20rem column holding twelve lines, which spent a
+   * fifth of a dense screen on the smallest surface in the product and squeezed
+   * every view that needed width. It is a drawer now, opened from the indicator that
+   * is always visible — the indicator is what an operator actually needs at rest,
+   * and the lines are what they want when something moved. */
+  /* The grid goes on the mount target, not on `body`: Svelte renders the whole app
+     inside `#app`, so a grid on `body` lays out that one wrapper and every column
+     after the first is empty while the app is crushed into the first. */
+  :global(#app) {
     display: grid;
-    grid-template-columns: 1fr 20rem;
-    grid-template-rows: auto 1fr;
+    grid-template-columns: 196px minmax(0, 1fr);
+    /* Three rows, and every child is placed explicitly: the banner row collapses to
+       nothing when no switch is engaged, and auto-placement would otherwise slide
+       the rail and the view up into it. */
+    grid-template-rows: 52px auto minmax(0, 1fr);
     min-height: 100vh;
   }
   :global(table) {
     border-collapse: collapse;
     width: 100%;
-    margin: 0.5rem 0 1.5rem;
   }
   :global(th),
   :global(td) {
     border-bottom: 1px solid var(--line);
-    padding: 0.35rem 0.5rem;
+    padding: var(--s2) var(--s3);
     text-align: left;
     vertical-align: top;
   }
   :global(th) {
-    font-weight: 600;
-    font-size: 0.85em;
-    color: var(--muted);
-    text-transform: lowercase;
-  }
-  :global(code) {
-    font-family: ui-monospace, monospace;
-    font-size: 0.92em;
+    font-weight: 500;
+    font-size: var(--t-xs);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fg-3);
   }
   :global(button) {
     font: inherit;
-    padding: 0.2rem 0.6rem;
+    font-variant-numeric: tabular-nums;
+    padding: var(--s1) var(--s3);
     border: 1px solid var(--line);
-    border-radius: 4px;
-    background: var(--chip);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
     color: inherit;
     cursor: pointer;
+    transition: background 120ms var(--ease), border-color 120ms var(--ease);
+  }
+  :global(button:hover:not(:disabled)) {
+    border-color: var(--line-strong);
+    background: var(--surface);
   }
   :global(button:disabled) {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
   }
   :global(input),
   :global(select) {
     font: inherit;
-    padding: 0.2rem 0.4rem;
+    padding: var(--s1) var(--s2);
     border: 1px solid var(--line);
-    border-radius: 4px;
-    background: var(--bg);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
     color: inherit;
   }
   :global(.muted) {
-    color: var(--muted);
+    color: var(--fg-3);
   }
-  :global(.ok) {
-    color: var(--ok);
-  }
-  :global(.error) {
-    color: var(--bad);
-  }
+
   .top {
     grid-column: 1 / -1;
+    grid-row: 1;
     display: flex;
     align-items: center;
-    gap: 1rem;
-    padding: 0.5rem 1rem;
+    gap: var(--s4);
+    padding: 0 var(--s4);
+    background: var(--surface);
     border-bottom: 1px solid var(--line);
   }
-  .top h1 {
-    font-size: 1rem;
-    margin: 0;
-  }
-  nav {
-    display: flex;
-    gap: 0.25rem;
-  }
-  nav button.active {
-    background: var(--accent);
-    color: white;
-    border-color: var(--accent);
+  .brand {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
   }
   .session {
     margin-left: auto;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: var(--s3);
+    font-size: var(--t-sm);
   }
-  .banner {
-    grid-column: 1 / -1;
-    margin: 0;
-    padding: 0.5rem 1rem;
-    background: var(--bad);
-    color: white;
+  .profile {
+    color: var(--fg-3);
   }
+  .bad {
+    color: var(--bad);
+  }
+  .feedstate {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    font-size: var(--t-sm);
+    color: var(--fg-3);
+    background: transparent;
+    border-color: transparent;
+  }
+  .feedstate .pip {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fg-3);
+    flex: none;
+  }
+  .feedstate.live {
+    color: var(--fg-2);
+  }
+  .feedstate.live .pip {
+    background: var(--ok);
+  }
+  .feedstate.lagged {
+    color: var(--warn);
+  }
+  .feedstate.lagged .pip {
+    background: var(--warn);
+  }
+
+  nav {
+    grid-row: 3;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    padding: var(--s3) var(--s2);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  nav a {
+    display: block;
+    padding: var(--s2) var(--s3);
+    border-radius: var(--radius-sm);
+    color: var(--fg-2);
+    text-decoration: none;
+    font-size: var(--t-base);
+  }
+  nav a:hover {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
+  nav a.on {
+    background: var(--accent-dim);
+    color: var(--fg);
+    font-weight: 500;
+  }
+
   main {
-    padding: 1rem;
+    grid-row: 3;
+    grid-column: 2;
+    padding: var(--s5);
     min-width: 0;
   }
+
+  .banner {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 0;
+    border-radius: 0;
+    border-width: 0 0 1px 0;
+    padding: var(--s3) var(--s4);
+    border: 1px solid var(--bad);
+    background: var(--bad-dim);
+    color: var(--fg);
+    border-radius: var(--radius-sm);
+  }
+
   aside {
+    position: fixed;
+    inset: 52px 0 0 auto;
+    width: 22rem;
+    background: var(--surface);
     border-left: 1px solid var(--line);
-    padding: 1rem;
+    box-shadow: var(--shadow);
+    padding: var(--s4);
+    overflow-y: auto;
+    animation: slide 160ms var(--ease);
+  }
+  @keyframes slide {
+    from {
+      transform: translateX(8px);
+      opacity: 0;
+    }
+  }
+  aside header {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    margin-bottom: var(--s3);
+  }
+  aside .close {
+    margin-left: auto;
+    border-color: transparent;
+    background: transparent;
+    font-size: var(--t-md);
+    line-height: 1;
+    padding: 0 var(--s2);
   }
   aside ul {
     list-style: none;
     padding: 0;
-    margin: 0;
+    margin: 0 0 var(--s4);
   }
   aside li {
-    padding: 0.15rem 0;
+    padding: var(--s1) 0;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    gap: var(--s2);
+    font-size: var(--t-sm);
+  }
+  aside li .muted {
+    margin-left: auto;
+  }
+  .boundary {
+    color: var(--warn);
+    font-style: italic;
   }
   .small {
-    font-size: 0.85em;
-  }
-  .feed {
-    float: right;
-    font-weight: 400;
-    font-size: 0.8rem;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .feed.live {
-    color: var(--ok);
+    font-size: var(--t-xs);
+    line-height: 1.5;
   }
 </style>

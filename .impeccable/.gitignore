@@ -1,0 +1,9 @@
+# Runtime scratch from the design tooling: decision-page payloads, sketch mocks,
+# review snapshots, screenshots and downloaded reference art. None of it is an
+# input to a build, and all of it is regenerable.
+mocks/
+questions/
+review/
+shots/
+reference/
+hook.cache.json
