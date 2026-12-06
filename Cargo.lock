@@ -233,6 +233,7 @@ dependencies = [
  "agent-core",
  "agent-library",
  "agent-metrics",
+ "agent-promotion",
  "agent-store",
  "proptest",
  "serde",
@@ -240,6 +241,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
 ]
 
 [[package]]

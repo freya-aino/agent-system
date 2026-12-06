@@ -1,11 +1,24 @@
-//! The seed-set tool: build the batch, write it, verify a directory, import it.
+//! The seed-set tool: build the batch, write it, verify a directory, import it,
+//! and print the config that searches over it.
 //!
 //! ```text
-//! agent-seeds build <dir>               build the first batch and write it there
-//! agent-seeds verify <dir>              read a directory and check every hash
-//! agent-seeds show <dir>                print the manifest
-//! agent-seeds import <dir> <store-dir>  load it into a local-disk store
+//! agent-seeds build <dir>              build the first batch and write it there
+//! agent-seeds verify <dir>             read a directory and check every hash
+//! agent-seeds show <dir>               print the manifest
+//! agent-seeds import <dir> <data-dir>  load it into a local-disk store
+//! agent-seeds recipe <dir> <data-dir>  print the s1.toml that searches over it
 //! ```
+//!
+//! **`<data-dir>` is a data directory, not an object root**, and the distinction
+//! cost an afternoon. One disk backend rooted at `R` holds objects under
+//! `R/objects/` and logs under `R/log/`; a node opens two of them, objects at
+//! `<data-dir>/store` and the log at `<data-dir>/log`, which is exactly what
+//! `Config::dev` does and exactly what `import` below writes. So `[store].root` is
+//! `<data-dir>/store`. Set it to `<data-dir>` and the service starts against an
+//! empty object space and fails at its first dereference, far from the mistake.
+//! Three things keep that from happening again: `import` refuses a directory that
+//! is itself an object root, it prints the two config lines its layout implies, and
+//! `recipe` writes them so nobody has to.
 //!
 //! `import` used to be absent, and the note here said importing "needs a store,
 //! which is S1's". That was the wrong conclusion from a true premise: a seed set is
@@ -26,18 +39,103 @@ fn main() {
         (Some("verify"), Some(dir)) => verify(dir),
         (Some("show"), Some(dir)) => show(dir),
         (Some("import"), Some(dir)) => match args.get(3) {
-            Some(store) => import_to_store(dir, store),
+            Some(data) => import_to_store(dir, data),
             None => {
-                eprintln!("usage: agent-seeds import <dir> <store-dir>");
+                eprintln!("usage: agent-seeds import <dir> <data-dir>");
+                2
+            }
+        },
+        (Some("recipe"), Some(dir)) => match args.get(3) {
+            Some(data) => recipe(dir, data, args.get(4).map(String::as_str)),
+            None => {
+                eprintln!("usage: agent-seeds recipe <dir> <data-dir> [web-root]");
                 2
             }
         },
         _ => {
-            eprintln!("usage: agent-seeds build|verify|show <dir> | import <dir> <store-dir>");
+            eprintln!(
+                "usage: agent-seeds build|verify|show <dir> | import <dir> <data-dir> | \
+                 recipe <dir> <data-dir> [web-root]"
+            );
             2
         }
     };
     std::process::exit(code);
+}
+
+/// Print the config that searches over this set.
+///
+/// The whole point of the command: before it, bringing up a populated node meant
+/// reading `objects/*.json` by eye and sorting them by `kind` — and the Evaluation
+/// and the price table carry no `kind` field, so the sort was a guess. The roles
+/// are derived from the set here, once, in code with tests.
+fn recipe(dir: &str, data_dir: &str, web_root: Option<&str>) -> i32 {
+    let loaded = match format::load(std::path::Path::new(dir)) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("agent-seeds: {dir}: {error}");
+            return 1;
+        }
+    };
+    let roles = match agent_seeds::recipe::roles(&loaded) {
+        Ok(roles) => roles,
+        Err(error) => {
+            eprintln!("agent-seeds: {dir} cannot be configured: {error}");
+            return 1;
+        }
+    };
+    let deployment = agent_seeds::recipe::Deployment {
+        data_dir: data_dir.to_owned(),
+        web_root: web_root.map(str::to_owned),
+        ..agent_seeds::recipe::Deployment::default()
+    };
+    print!("{}", agent_seeds::recipe::render(&roles, &deployment));
+    // On stderr, so it is seen when the file is redirected and never lands in it
+    // twice. The one unresolved field, named every time rather than once in a doc.
+    eprintln!(
+        "agent-seeds: [search].config_ref is the placeholder {} — nothing dereferences it, \
+         and minting an object for it would record a provenance that looks checkable and \
+         is not (crates/seeds/src/recipe.rs)",
+        agent_seeds::recipe::placeholder_config_ref()
+    );
+    0
+}
+
+/// Where a data directory keeps its two halves, and the config lines that say so.
+///
+/// Printed after every import, because the mistake this prevents is invisible until
+/// the first dereference: a node pointed at the data directory rather than at its
+/// `store/` opens an empty object space, starts cleanly, and then refuses every
+/// candidate with "object ... is not present in this zone".
+fn report_layout(data_dir: &str) {
+    let dir = data_dir.trim_end_matches('/');
+    println!("objects  {dir}/store/objects/<zone>/...");
+    println!("log      {dir}/log/log/<zone>/...");
+    println!("config   [store]   root = \"{dir}/store\"");
+    println!("config   [control] dsn  = \"{dir}/log\"");
+    println!("         (`agent-seeds recipe <dir> {dir}` writes the whole file)");
+}
+
+/// Refuse a data directory that is itself an object root.
+///
+/// The shape of the mistake made backwards: a directory holding `objects/` at its
+/// top level is what a *backend root* looks like, so it is almost certainly a
+/// `[store].root` being passed where a data directory belongs — and importing into
+/// it would nest a second store at `<root>/store` that nothing reads.
+fn refuse_an_object_root(data_dir: &str) -> bool {
+    let dir = std::path::Path::new(data_dir);
+    if !dir.join("objects").is_dir() || dir.join("store").exists() {
+        return false;
+    }
+    eprintln!(
+        "agent-seeds: {data_dir} holds objects/ at its top level, so it is a store backend \
+         root and not a data directory"
+    );
+    eprintln!(
+        "agent-seeds: this command takes the directory that *contains* store/ and log/ — the \
+         one `agent-s1 --dev` takes — and `[store].root` is its store/ subdirectory"
+    );
+    true
 }
 
 /// Import a verified set into a local-disk store.
@@ -49,6 +147,9 @@ fn import_to_store(dir: &str, store_dir: &str) -> i32 {
     use agent_store::backend::disk::DiskBackend;
     use agent_store::{Identity, Store};
 
+    if refuse_an_object_root(store_dir) {
+        return 2;
+    }
     let loaded = match format::load(std::path::Path::new(dir)) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -109,6 +210,7 @@ fn import_to_store(dir: &str, store_dir: &str) -> i32 {
                     "already imported: {} object(s) present",
                     report.objects_present
                 );
+                report_layout(store_dir);
                 0
             }
             Ok(report) => {
@@ -116,6 +218,7 @@ fn import_to_store(dir: &str, store_dir: &str) -> i32 {
                     "imported {} seed(s) into {shard}: {} object(s) put, {} already present",
                     report.seeds_committed, report.objects_put, report.objects_present
                 );
+                report_layout(store_dir);
                 0
             }
             Err(error) => {

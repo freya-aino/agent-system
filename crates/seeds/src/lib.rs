@@ -26,6 +26,9 @@ pub mod batch;
 pub mod error;
 pub mod format;
 pub mod import;
+/// The recipe: a seed set's objects sorted into the roles `[search]` names, and the
+/// config that starts a search over them.
+pub mod recipe;
 pub mod store_sink;
 
 pub use error::SeedError;

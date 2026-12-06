@@ -80,11 +80,19 @@ pub fn tag_of(object: &Value) -> Result<DomainTag, SeedError> {
     if object.get("fitness_spec").is_some() || object.get("suites").is_some() {
         return Ok(DomainTag::Dataset);
     }
+    // A gate policy, hashed under `manifest` with its own `id` excluded (C9's
+    // `policy_ref`). Keyed on `approvers` and `required` together: either alone is
+    // a word general enough to appear in something else, and the pair is the
+    // policy's whole subject — which gates a class needs and who may approve it.
+    if object.get("approvers").is_some() && object.get("required").is_some() {
+        return Ok(DomainTag::Manifest);
+    }
     if object.get("$schema").is_some() || object.get("properties").is_some() {
         return Ok(DomainTag::Manifest);
     }
     Err(SeedError::Unrecognised {
-        detail: "an object that is not a Unit, Primitive, Dataset, Metric, PriceTable or schema"
+        detail: "an object that is not a Unit, Primitive, Dataset, Metric, PriceTable, \
+                 gate policy or schema"
             .to_owned(),
     })
 }
@@ -391,6 +399,31 @@ mod tests {
         assert!(
             tag_of(&serde_json::json!({"anything": true})).is_err(),
             "an unrecognised object is refused rather than hashed under a guess"
+        );
+    }
+
+    /// The gate policy is the one object in the set whose tag cannot be read off
+    /// `kind`, a `body` or an `interface`, so the rule that finds it is stated here
+    /// rather than left to the round-trip to exercise by accident.
+    #[test]
+    fn a_gate_policy_is_recognised_and_a_schema_is_still_a_schema() {
+        let policy = serde_json::json!({
+            "version": "1.0.0",
+            "required": {"schema_change": ["stability"]},
+            "approvers": {"schema_change": {"min_human": 2, "four_eyes": true,
+                                            "optimizer_allowed": false}},
+            "mirror_share": {"schema_change": 0.05},
+        });
+        assert_eq!(tag_of(&policy).unwrap(), DomainTag::Manifest);
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        });
+        assert_eq!(
+            tag_of(&schema).unwrap(),
+            DomainTag::Manifest,
+            "a schema has `required` too, which is why the policy rule needs both"
         );
     }
 

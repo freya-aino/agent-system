@@ -74,6 +74,7 @@
     "total": 1920
   },
   "generation": 10,
+  "metric": "sha256:aa1a2cb74d10845e058b66d61213ff0fba1d50f047df429cae6465f302abb035",
   "rebuilt": false,
   "spec": {
     "axes": [
@@ -133,5 +134,6 @@
     "islands": 3,
     "version": "1.0.0"
   },
-  "unscored": 1
+  "unscored": 1,
+  "without_fitness": 0
 }

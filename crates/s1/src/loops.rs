@@ -1083,8 +1083,29 @@ impl crate::plugins::Archive for Loops {
                 // A candidate the archive will not place is not a failure of the
                 // generation: its descriptor may be outside the spec's space, which
                 // the spec decides and this does not override.
+                //
+                // **The line names both records.** A refusal that named only the
+                // challenger produced 3,331 identical lines over one run and told an
+                // operator nothing: a dominance test is between two records, so the
+                // cell and the incumbent holding it go on the line, and C3's and
+                // C5's own refusals name the metric and why the two cannot be
+                // compared.
                 Err(error) => {
-                    eprintln!("s1: {member} was not placed in the archive: {error}");
+                    let archive = self.archive.as_ref().expect("checked above");
+                    let cell = archive.cell(&member).map(ToOwned::to_owned);
+                    let incumbent = cell
+                        .as_deref()
+                        .and_then(|cell| archive.cell_state(cell))
+                        .and_then(|state| state.elite.clone());
+                    eprintln!(
+                        "s1: generation {}: {member} was not placed in the archive: \
+                         {error}. The placement was into cell {}, held by {}.",
+                        archive.generation(),
+                        cell.as_deref().unwrap_or("none: not held by this archive"),
+                        incumbent
+                            .as_ref()
+                            .map_or("nothing: the cell was empty".to_owned(), HashId::to_string),
+                    );
                 }
             }
         }

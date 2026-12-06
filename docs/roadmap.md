@@ -42,22 +42,116 @@ clock they are given, with the backends behind seams, which is what keeps the te
 free of a database (`crates/s1/src/lib.rs`) — and the work in progress is
 constructing things behind those seams in `agent-s1`.
 
-**The loop runs.** A deployment imports the shipped seed set, and the service then
-evolves it — offline, with everything in a durable log. Verified by hand:
+**The loop runs, and it is reproducible.** It used to be "verified by hand" with an
+`s1.toml` nobody committed, which is the same as not verified: the `[search]`
+section needs ten hashes out of `seeds/`, and two of the objects it names — the
+Evaluation and the price table — carry no `kind` field, so finding them by eye was a
+guess that happened to work. The recipe is committed now:
 
 ```text
-agent-seeds import seeds <dir>      26 objects put, 3 seeds committed
-agent-s1 --config s1.toml           search ready for pop-1 (generation 0, 1 member)
-                                    stored 2 new object(s)
-                                    appended 9 event(s) to pop-1-0, head 9
-                                    ... head 20 ... head 31
-<restart>                           replayed 31 event(s) of pop-1-0 from the log
-                                    search ready for pop-1 (generation 3, 7 members)
-                                    appended 9 event(s), head 40 ...
+deploy/dev/seeded-s1.sh <data-dir>
+  → agent-seeds verify seeds
+  → agent-seeds import seeds <data-dir>     33 objects put, 3 seeds committed
+  → agent-seeds recipe seeds <data-dir>     writes <data-dir>/s1.toml
+  → agent-s1 --config <data-dir>/s1.toml
 ```
 
-The restart is the part that matters: generation 3 and seven members are **folded
-from the log**, not read from config and not carried in memory.
+`agent-seeds recipe` derives every hash from the set rather than being told it:
+the seed Units and the Evaluation are read off the manifest, which names them, and
+the Swarms, the price table and the gate policy are found by their verified domain
+tag with the count checked — two candidates for one role is a refusal, not a choice
+of the first. No absolute path, no credential, and the only provider is the
+in-process deterministic fake, so a generation reaches no network and spends
+nothing. The frontend's `@live` tier names "a `fixture.toml` with a `[search]`
+section" and "a seed import" as two of its three missing prerequisites
+(`web/tests/README.md`); this is both of them. The third, a Rust binary that posts
+signed telemetry, is still absent.
+
+**What one run demonstrated**, on the config the recipe writes, over 36
+generations: the search ran, the archive held three cells, `unscored` and
+`without_fitness` were both 0, and no candidate was refused from the archive. All
+three elites were offspring rather than seeds — the loop replaced what it started
+with. `GET /promotions` served one pending proposal, judged under the gate policy
+the config names, blocked by exactly two things it should be blocked by: the
+stability gate at 1 of the 3 generations the policy asks for, and 0 of 1 human
+approvals of `cohort_admission`. That is the gate policy object earning its keep;
+under a placeholder the proposal is refused before it is queued, because a
+candidate's `gate_policy` must equal the one in force.
+
+**What it does not demonstrate.** Nothing was promoted, and nothing could be: the
+stability window had not closed and a human approval is required by design.
+Coverage was 3 of 1920 cells, which is what 36 generations of four offspring over a
+6×5×8×8 descriptor space comes to and is not a claim about search quality — the
+three metrics are completion, cost and size, every seed completes, and no quality
+metric exists to compare against because no hand-labelled corpus does. And the
+three seeds are not three searchable lineages: only the assistant has Swarms,
+because the research seed needs a live pinned connector and the document seed needs
+documents.
+
+That run was taken on a working tree that also carried concurrent, uncommitted
+changes to C3's comparison and C5's view, so the archive numbers above are an
+observation of this recipe's config and not a claim about either change.
+
+**One failure mode, recorded because it is silent.** With no `[[connections]]` entry
+the node still starts, and then every run is an `infra_error`: 180 unscored runs per
+generation, no metric with a single sample, and every candidate refused from the
+archive with "has no sample for … the metric this archive selects on", every one of
+them reporting `incumbent none: the cell was empty`. Coverage never moves, through
+as many generations as it is given. The recipe configures the fake connection the seeds' own model primitive
+pins by name, which is why the run above has nothing unscored. A hand-written config
+that omits the section gets a search that looks busy and measures nothing.
+
+**The restart is the other part that matters:** a generation count and a member list
+are **folded from the log**, not read from config and not carried in memory
+(`crates/s1/tests/search_tick.rs`).
+
+### `[search]`'s two mandatory hashes, and what the set ships for them
+
+`config_ref` and `gate_policy` are mandatory and the seed set used to ship neither,
+so the only way past them was a placeholder. They are not the same kind of field and
+the answers differ.
+
+**`gate_policy` is dereferenced, so the set ships the object.** S1 fetches it from
+the store at start-up; when the fetch fails it says so and falls back to C9's
+`GatePolicy::default()` — a *different* policy with a different hash — so every
+proposal naming the configured one is refused from then on. A placeholder there does
+not postpone promotion, it disables it quietly. `agent-seeds` now ships
+`GatePolicy::default()` as an object under the id C9's gates name it by, and the
+recipe configures that id. Two encodings had to agree and only one combination does:
+the store addresses by `sha256(object_bytes(tag, value))` and a policy's identity is
+the digest of its content with `id` excluded under the `manifest` tag, so the stored
+value is the `id`-less projection. `crates/seeds/src/recipe.rs` loads it back the way
+S1's start-up does, so a wrong projection fails in that crate's tests rather than as
+"nothing can be promoted" in a deployment's log.
+
+**`config_ref` stays a placeholder, and the recipe says so in the file.** The field
+is "the hashed Optimizer Unit configuring this population" and nothing dereferences
+it: the settings a generation runs under are built in Rust by
+`loops::search_settings`, from `offspring`, `budget_cost` and `gate_policy` plus
+`OptimizerSettings::default()`. An object minted to fill the field would be a digest
+asserting "this is the algorithm that ran" over content that holds almost none of it:
+a false provenance record rather than a missing one, and worse than an obvious
+placeholder because it would look checkable. So the recipe emits the recognisable
+`sha256:0404…04`, names it as a placeholder in the emitted config, and prints why on
+stderr every time. What would resolve it: an Optimizer Unit whose members carry
+`OptimizerSettings` as hashed hyperparameters (`specs/unit.md`, "L4/L5
+conventions") and a C6 reader that builds the settings *from* that Unit. That is
+optimizer and S1 work, not seed work.
+
+### The data directory is not an object root
+
+`[store].root` is `<data-dir>/store`, not `<data-dir>`, and the layout is not a bug
+to fix: one disk backend rooted at `R` holds objects under `R/objects/` and logs
+under `R/log/`, a node opens two of them — objects at `<data-dir>/store` and the log
+at `<data-dir>/log` — and that is exactly what `Config::dev` does and exactly what
+`agent-seeds import` writes. What was wrong was that nothing said so, and the
+failure was illegible: a node pointed at the data directory opens an *empty* object
+space, starts cleanly, and then refuses every dereference with "object … is not
+present in this zone", a long way from the mistake. Three things now close that gap.
+`agent-seeds import` prints the two config lines its layout implies. It refuses a
+directory that holds `objects/` at its top level, because that is a backend root
+being passed where a data directory belongs. And `agent-seeds recipe` writes both
+lines, so the choice is not made by hand at all.
 
 **Closed so far:** S1 opens a real store and writes a real event log, and a restarted
 service rebuilds its read models and its populations from it; it drives C6's
@@ -1016,10 +1110,16 @@ functions and starting `Evaluation` (`SeedSet` in `contracts/events.md`).
 
 On-disk format (what `seeds/` ships and the importer reads): a directory containing `manifest.json` — the
 `SeedSet` in canonical JSON (hash.md encoding, so its hash is its id) — plus one file per object it references,
-named `objects/<algo>-<hex>.json`, each a Unit, Primitive, schema document or `Evaluation` in canonical JSON.
-The importer verifies every file's hash against its name, `put`s objects in dependency order, appends the
-`committed` events with each seed's starting evaluation, and is idempotent: re-importing an already-present
-seed set is a no-op.
+named `objects/<algo>-<hex>.json`, each a Unit, Primitive, schema document, `Evaluation`, metric definition,
+price table or gate policy in canonical JSON. The importer verifies every file's hash against its name, `put`s
+objects in dependency order, appends the `committed` events with each seed's starting evaluation, and is
+idempotent: re-importing an already-present seed set is a no-op.
+
+The set ships what makes it **runnable** and not merely importable: three Swarms (the environment, one per
+workload variation, because a promotion needs evidence from three), the metric definitions those Swarms name,
+the price table runs are costed against, the starting `Evaluation`, and C9's default gate policy. `agent-seeds
+recipe <dir> <data-dir>` sorts those into the `[search]` section that searches over them and writes the whole
+`s1.toml`; `deploy/dev/seeded-s1.sh` is verify, import, recipe and start in one step.
 
 ## Testing and simulation
 - A **fake provider** — deterministic, seeded, with configurable latency, failure rate and drift — is an

@@ -17,6 +17,10 @@ agent-metrics.workspace = true
 # The store, for the `import` sink. The importer's seam stayed free of C4; only this
 # one module knows about it.
 agent-store.workspace = true
+# For C9's default gate policy, which the set now ships as an object. A seed set
+# that carried its own copy of the thresholds would be a second policy under a
+# different hash, and S1 refuses a proposal gated under a policy it cannot load.
+agent-promotion.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -30,3 +34,6 @@ path = "src/bin/seeds.rs"
 proptest.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 tempfile.workspace = true
+# The recipe renders a config S1 parses, so the test parses it too: a template that
+# is not valid TOML is a template nobody can start.
+toml.workspace = true

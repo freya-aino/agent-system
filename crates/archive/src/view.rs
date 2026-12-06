@@ -357,6 +357,15 @@ impl View {
 
     /// Attach a record, which may move the Unit out of `unscored` and may take a
     /// cell from its elite.
+    ///
+    /// **A record that measured nothing under the selection metric is not fitness.**
+    /// C3 records a metric no trace could be scored for as an `na` verdict, an empty
+    /// sample set and no `Distribution` — which is what every run failing on infra
+    /// looks like. Attaching one used to mark the entry `committed` and let it take
+    /// an empty cell *without a contest*, because an uncontested placement runs no
+    /// dominance test; every later challenger then met an incumbent with no samples
+    /// and the comparison was refused for the rest of the run. So the record is
+    /// refused here, by name, and the entry stays `unscored` — which is what it is.
     pub fn update_fitness(
         &mut self,
         unit: &HashId,
@@ -372,6 +381,13 @@ impl View {
                 "a record for {} cannot be attached to {unit}",
                 record.record.unit
             )));
+        }
+        if record.samples(selection.metric).is_none_or(<[_]>::is_empty) {
+            return Err(ArchiveError::Unmeasured {
+                unit: unit.clone(),
+                metric: selection.metric.clone(),
+                detail: unmeasured_detail(record),
+            });
         }
         held.entry.fitness = record.record.metrics.clone();
         held.entry.n_evals = held.entry.n_evals.saturating_add(1);
@@ -657,6 +673,40 @@ fn stable_bucket(bytes: &[u8], n: u32) -> u32 {
     (acc % u64::from(n.max(1))) as u32
 }
 
+/// Why a record measured nothing, in the record's own words. An infra failure says
+/// nothing about the candidate, so a record of nothing but those is a statement
+/// about the environment — and this is the line that tells an operator so instead of
+/// leaving them to infer it from cells that never move.
+fn unmeasured_detail(record: &Evaluated) -> String {
+    let unscored = &record.record.unscored;
+    let measured: Vec<String> = record
+        .samples
+        .iter()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(metric, s)| format!("{metric} ({} samples)", s.len()))
+        .collect();
+    let measured = if measured.is_empty() {
+        "no metric in the record has a single sample".to_owned()
+    } else {
+        format!("the metrics it did measure are {}", measured.join(", "))
+    };
+    if unscored.n == 0 {
+        return format!(
+            "the record reports no unscored runs either, so it was built from no usable trace; {measured}"
+        );
+    }
+    let reasons: Vec<String> = unscored
+        .reason
+        .iter()
+        .map(|(reason, n)| format!("{reason}: {n}"))
+        .collect();
+    format!(
+        "the record reports {} unscored run(s) ({}); {measured}",
+        unscored.n,
+        reasons.join(", ")
+    )
+}
+
 /// The `PairedComparison` object's hash, which is the evidence an
 /// `elite_replaced` event points at.
 pub fn hash_comparison(
@@ -830,6 +880,93 @@ pub(crate) mod tests {
         assert_eq!(events.len(), 1, "an empty cell is taken without a contest");
         assert_eq!(v.elites(2, None, None), vec![entry.unit.clone()]);
         w.registry = InMemoryRegistry::default();
+    }
+
+    /// Every run failed on infra, so C3's record names the metric, carries no
+    /// sample for it and has no distribution. It is not fitness.
+    fn unmeasured(w: &World, unit: u8, n: usize) -> Evaluated {
+        let traces: Vec<Trace> = (0..n)
+            .map(|i| Trace {
+                run_id: format!("{unit}:{i}"),
+                unit: HashId::from_sha256([unit; 32]),
+                seed: i as i64,
+                job_ref: None,
+                evaluation: None,
+                variant: None,
+                task: Some(format!("t{i}")),
+                workspace_ref: None,
+                connector_versions: Default::default(),
+                price_table: HashId::from_sha256([9; 32]),
+                status: TraceStatus::Terminated,
+                failure: Some(agent_contracts::trace_event::FailureKind::InfraError),
+                class: Default::default(),
+                spans: vec![],
+                verdicts: vec![],
+                summary: ContentFreeSummary::default(),
+                flags: Default::default(),
+            })
+            .collect();
+        let refs: Vec<&Trace> = traces.iter().collect();
+        agent_metrics::evaluate_from_traces(
+            &HashId::from_sha256([unit; 32]),
+            &HashId::from_sha256([3; 32]),
+            &refs,
+            &w.suite,
+            &w.defs,
+            None,
+        )
+        .expect("a record is still produced; what it has no samples for is `na`")
+    }
+
+    /// The defect: a record that measured nothing was attached as fitness, which
+    /// marked the entry `committed` and let it take an empty cell **without a
+    /// contest** — an uncontested placement runs no dominance test, so nothing
+    /// noticed. Every later challenger then met an incumbent with no samples and
+    /// its comparison was refused for the rest of the run.
+    #[test]
+    fn a_record_that_measured_nothing_under_the_selection_metric_is_not_fitness() {
+        let w = world();
+        let mut v = view();
+        let test = TestSpec::default();
+        let unit = unit_at(2, 1, 2);
+        let entry = v
+            .register(&unit, &Evidence::default(), &w.registry)
+            .unwrap();
+
+        let err = v
+            .update_fitness(&entry.unit, &unmeasured(&w, 1, 6), selection(&w, &test))
+            .expect_err("a cell is never taken on a record with no samples");
+        let message = err.to_string();
+        // The refusal names the record, the metric and why there is no sample.
+        for expected in [entry.unit.as_str(), w.quality.as_str(), "infra_error: "] {
+            assert!(message.contains(expected), "{expected} missing: {message}");
+        }
+        assert_eq!(
+            v.entry(&entry.unit).unwrap().status,
+            EntryStatus::Unscored,
+            "and the entry stays unscored, which is what it is"
+        );
+        assert_eq!(
+            v.unscored(),
+            vec![entry.unit.clone()],
+            "so the view reports it as unscored rather than as a measured elite"
+        );
+        assert!(
+            v.elites(2, None, None).is_empty(),
+            "nothing holds a cell on evidence nobody gathered"
+        );
+
+        // A real measurement afterwards is attached as usual: the refusal is about
+        // the record, not about the Unit.
+        let events = v
+            .update_fitness(
+                &entry.unit,
+                &evaluate(&w, 1, 8, 10, 0.01),
+                selection(&w, &test),
+            )
+            .expect("a measured record is fitness");
+        assert_eq!(events.len(), 1);
+        assert_eq!(v.elites(2, None, None), vec![entry.unit.clone()]);
     }
 
     #[test]

@@ -2236,6 +2236,66 @@ mod tests {
         }
     }
 
+    /// An occupied cell with no figure says **which** absence it is.
+    ///
+    /// Found on a live run, not reasoned about: the route served three occupied
+    /// cells, every one with `fitness: null`, beside `unscored: 0`. Both numbers
+    /// were right and together they were unreadable — `unscored` counts
+    /// `EntryStatus::Unscored`, while `fitness` is `null` whenever the entry has no
+    /// distribution under the metric this archive selects on, which a *committed*
+    /// entry can also lack. One `null` for two situations left the sheet drawing a
+    /// grey mark that the summary said did not exist.
+    ///
+    /// Read under a metric nothing was measured on, which is that second case for
+    /// every cell at once.
+    #[test]
+    fn a_cell_with_no_figure_says_which_absence_it_is() {
+        use agent_contracts::types::MetricRef;
+
+        let filled = crate::tests_support::filled_archive();
+        let elsewhere = MetricRef::from(HashId::from_sha256([0x5e; 32]));
+        let snap = crate::archive::snapshot(&filled.view, &elsewhere, 7_000);
+
+        assert_eq!(
+            snap.metric, elsewhere,
+            "the snapshot names the metric its figures are under, so a mean is \
+             never a number with no claim attached"
+        );
+        assert!(
+            !snap.cells.is_empty(),
+            "the cells are still held; it is the figure that is missing"
+        );
+        assert_eq!(
+            snap.without_fitness,
+            snap.cells.len() as u64,
+            "nothing was measured under this metric, so every occupied cell is \
+             without a figure — and the summary says the same number the sheet draws"
+        );
+        for cell in &snap.cells {
+            assert!(cell.fitness.is_none());
+            assert_eq!(
+                cell.absent,
+                Some(crate::archive::FitnessAbsent::NotUnderMetric),
+                "measured, but not on this metric: a comparison this archive \
+                 cannot make, which is not the same as never having been measured"
+            );
+        }
+
+        // And the other direction: under the metric the cells were taken on, every
+        // one carries its figure and nothing claims an absence.
+        let real = crate::archive::snapshot(&filled.view, &filled.metric, 7_000);
+        assert_eq!(real.without_fitness, 0);
+        for cell in &real.cells {
+            assert!(cell.absent.is_none(), "a figure and a reason it is missing");
+            assert!(cell.fitness.is_some());
+        }
+        assert_eq!(
+            real.unscored, 1,
+            "the registered-and-never-measured Unit is still counted, and it is \
+             still not a cell"
+        );
+    }
+
     /// `Config::dev` runs no search, so there is no spec, no grid and nothing a
     /// coverage fraction could be a fraction *of*. The route refuses and names
     /// what is missing, because a `200` with `{occupied: 0, total: 0}` and an

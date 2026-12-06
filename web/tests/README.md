@@ -74,15 +74,27 @@ state the dev binary does not have.
 reason it cannot run yet. The last of them is the one thing the mocked tier cannot
 check: a refusal from the **real** authoriser rather than an intercepted 403.
 
-Three things have to exist before the `@live` tier is more than a smoke test:
+Three things had to exist before the `@live` tier could be more than a smoke test.
+**Two of them now do.**
 
-1. **A `fixture.toml` with a `[search]` section**, passed instead of `--dev`, so the
-   binary actually runs a loop and produces a population, an archive and proposals.
-2. **A seed import**, so the archive and the promotion queue are populated
-   deterministically rather than by waiting for an evolutionary loop to converge
-   while the test clock runs.
+1. ~~A `fixture.toml` with a `[search]` section~~ — `deploy/dev/seeded-s1.sh` renders
+   one and starts the binary under it, so the loop runs and produces a population, an
+   archive and proposals. See `deploy/dev/README.md`.
+2. ~~A seed import~~ — the same script imports `seeds/` first, so the archive and the
+   promotion queue fill from a known set rather than from whatever an evolutionary
+   loop reached while the test clock ran.
 3. **A Rust fixture binary that posts signed telemetry** to `POST /telemetry`, which
-   is how members, capacity series and live fitness come to exist at all.
+   is how members, capacity series and live fitness come to exist at all. **Still
+   missing, and still the thing that blocks the tier.** Envelope signing stays in
+   Rust: it needs `agent_core::canon::hash(DomainTag::Manifest, …)` plus an HMAC over
+   `envelope::signing_bytes`, and `obs/src/sink.rs` checks that `envelope_id` equals
+   its own hash, so a JS reimplementation would be a maintenance trap.
+
+A caution for whoever wires the tier up: a config with no `[[connections]]` block
+starts cleanly and then fails a generation later, because nothing can dispatch and
+every run is unscorable. The script writes the in-process fake connection, which
+needs no credentials and reaches no network; a hand-written config is where this
+goes wrong.
 
 **Envelope signing stays in Rust.** It is never reimplemented in JS, not even for a
 test: a second implementation of the signing rule is a second rule, and the moment

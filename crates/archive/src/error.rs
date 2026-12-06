@@ -19,6 +19,17 @@ pub enum ArchiveError {
     /// Two things that must share a spec do not. Never converted.
     #[error("mismatch: {detail}")]
     Mismatch { detail: String },
+    /// A record carries no sample for the metric the archive selects on, so it is
+    /// not fitness: the entry stays `unscored` rather than taking a cell on
+    /// evidence nobody gathered. Named rather than silent, because the usual cause
+    /// is an environment fault — every run failing on infra — and that is something
+    /// an operator must be told once per candidate rather than left to infer.
+    #[error("{unit} has no sample for {metric}, the metric this archive selects on: {detail}")]
+    Unmeasured {
+        unit: HashId,
+        metric: agent_contracts::types::MetricRef,
+        detail: String,
+    },
     /// C3 refused the numbers behind a dominance test.
     #[error("metrics: {0}")]
     Metrics(#[from] agent_metrics::MetricsError),

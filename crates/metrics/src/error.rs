@@ -19,10 +19,20 @@ pub enum MetricsError {
     /// A malformed metric or suite: caught before any spend.
     #[error("invalid {what}: {detail}")]
     Invalid { what: String, detail: String },
-    /// No usable sample at all. Distinct from "too few to decide", which is a
-    /// verdict (`inconclusive`), not an error.
-    #[error("no samples for {metric}")]
-    NoSamples { metric: MetricRef },
+    /// No usable sample at all in **one named record**. Distinct from "too few to
+    /// decide", which is a verdict (`inconclusive`), not an error — and distinct
+    /// from an unpaired comparison, which is two sample sets that do not meet.
+    ///
+    /// `unit` and `detail` are the whole point of the variant: a comparison that
+    /// failed because one side measured nothing is a measurement failure, and an
+    /// operator needs to be told which side and why rather than being sent looking
+    /// for a seed-derivation bug.
+    #[error("no samples for {metric} in the record for {unit}: {detail}")]
+    NoSamples {
+        metric: MetricRef,
+        unit: HashId,
+        detail: String,
+    },
     /// A statistic refused the input (non-finite values, unparallel vectors, …).
     #[error("statistics: {0}")]
     Statistics(String),

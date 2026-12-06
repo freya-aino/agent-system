@@ -141,6 +141,38 @@ impl Workshop {
         Ok(id)
     }
 
+    /// C9's default gate policy, as the object S1 loads it back from.
+    ///
+    /// Two encodings have to agree and only one combination does: the store is
+    /// addressed by `sha256(canon::object_bytes(tag, value))`, while a policy's
+    /// identity is `policy_ref` — the digest of its content with `id` excluded,
+    /// under the `manifest` tag. Writing the `id`-less value under that tag is the
+    /// one way those two are the same number, which is why the projection happens
+    /// here rather than being left to a caller to remember.
+    fn gate_policy(&mut self) -> Result<HashId, SeedError> {
+        let policy = agent_promotion::policy::GatePolicy::default();
+        let value = serde_json::to_value(&policy).map_err(|e| SeedError::Unrecognised {
+            detail: format!("{e}"),
+        })?;
+        let id = self.tagged(
+            DomainTag::Manifest,
+            agent_core::canon::hashable_view_excluding(&value, &["id"]),
+        )?;
+        // The id the gates will name. If these ever disagree the object is
+        // unloadable, so it is checked here instead of at a deployment's start-up.
+        let expected =
+            agent_promotion::policy::policy_ref(&policy).map_err(|e| SeedError::Unrecognised {
+                detail: format!("the default gate policy does not hash: {e}"),
+            })?;
+        if id != expected {
+            return Err(SeedError::HashMismatch {
+                claimed: expected.as_str().to_owned(),
+                actual: id.as_str().to_owned(),
+            });
+        }
+        Ok(id)
+    }
+
     fn prompt(&mut self, name: &str, template: &str, output: &HashId) -> Result<HashId, SeedError> {
         let primitive = define_primitive(
             PrimitiveKind::Prompt,
@@ -519,6 +551,20 @@ pub fn first_batch() -> Result<Batch, SeedError> {
     });
     let evaluation = shop.tagged(DomainTag::Dataset, evaluation_value)?;
     let _ = price_table;
+
+    // The gate policy. C9's own defaults, shipped as an object rather than left to
+    // the config to name a hash nothing holds.
+    //
+    // **Because S1 dereferences it.** `[search].gate_policy` is fetched from the
+    // store at start-up; when the fetch fails the binary says so and falls back to
+    // `GatePolicy::default()` — which has a *different* hash, so every proposal
+    // naming the configured one is then refused and the search runs forever
+    // producing nothing. A placeholder here does not postpone promotion, it
+    // disables it quietly. The bytes are the `id`-less projection, because a
+    // policy's identity is its content without `id` and a value cannot contain its
+    // own digest.
+    let gate_policy = shop.gate_policy()?;
+    let _ = gate_policy;
 
     let seeds = vec![
         Seed {

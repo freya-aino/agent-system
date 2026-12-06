@@ -25,7 +25,7 @@
 use agent_archive::View;
 use agent_archive::events::ArchiveEvent;
 use agent_archive::spec as archive_spec;
-use agent_contracts::archive::ArchiveSpec;
+use agent_contracts::archive::{ArchiveSpec, EntryStatus};
 use agent_contracts::store::Zone;
 use agent_contracts::types::{HashId, MetricRef, Timestamp};
 use agent_core::canon::{self, DomainTag};
@@ -55,9 +55,27 @@ pub struct SearchSnapshot {
     pub spec: SnapshotSpec,
     pub generation: u64,
     pub coverage: SnapshotCoverage,
-    /// How many held Units have no record yet. A **status**, counted — never a
-    /// descriptor of zeroes and never a cell.
+    /// Which metric every `fitness` on this snapshot is under.
+    ///
+    /// Said rather than assumed. A mean is only comparable against another mean of
+    /// the same metric, and a reader handed a number with no metric cannot know
+    /// which claim it is — the same gap `n` closes for sample size, this closes for
+    /// what was measured.
+    pub metric: MetricRef,
+    /// How many held Units carry `EntryStatus::Unscored` — never measured at all.
+    /// A **status**, counted; never a descriptor of zeroes and never a cell.
+    ///
+    /// **Not the same as a cell whose `fitness` is `null`**, and the two disagreeing
+    /// is what made this worth splitting: a live run served three occupied cells,
+    /// every one with `fitness: null`, beside `unscored: 0`. Both were correct and
+    /// together they were unreadable. An entry can be committed — so absent from
+    /// this count — and still carry no distribution under the selection metric.
+    /// [`SearchSnapshot::without_fitness`] counts that second thing.
     pub unscored: u64,
+    /// How many of `cells` carry no `fitness`, for either reason. The summary and
+    /// the sheet are then the same claim: this many marks on screen cannot show a
+    /// figure, and each one says which reason it is.
+    pub without_fitness: u64,
     /// Always `false`, and said out loud rather than left to be assumed: C5's
     /// `rebuild::replay` needs the `FitnessRecord` a placement was decided on and
     /// nothing in this service stores one, so a restarted writer starts from an
@@ -118,10 +136,32 @@ pub struct SnapshotCell {
     /// How many elites this cell has had before the current one, bounded by C5's
     /// `CELL_HISTORY`. A window, so a count rather than a claim about all time.
     pub history: usize,
-    /// The selection metric's distribution, or `null` where there is none —
-    /// which is what an `unscored` entry has. **Never a zeroed object**: a mean
-    /// of 0 over an `n` of 0 is a measurement nobody made.
+    /// The selection metric's distribution, or `null` where there is none.
+    /// **Never a zeroed object**: a mean of 0 over an `n` of 0 is a measurement
+    /// nobody made.
     pub fitness: Option<SnapshotFitness>,
+    /// Why `fitness` is `null`, and absent when it is not.
+    ///
+    /// The two reasons are different situations for whoever is reading, and the
+    /// interface has to be able to draw them differently: a Unit nothing has
+    /// measured yet is waiting, while a Unit measured under some other metric is a
+    /// comparison this archive cannot make. Rendering both as one grey mark — which
+    /// is what a single `null` forced — says neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absent: Option<FitnessAbsent>,
+}
+
+/// Why a cell holds an elite and still shows no figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitnessAbsent {
+    /// `EntryStatus::Unscored`: held, never measured. It is in the view because
+    /// the novelty strategy can reach it, and it has no record of any kind.
+    Unscored,
+    /// Measured, but not under the metric this archive selects on. The entry has a
+    /// record; it has no distribution for *this* metric, so there is nothing here
+    /// that could be compared against the other cells on this sheet.
+    NotUnderMetric,
 }
 
 /// A figure with its `n`, always. `web/SPEC.md` rule 1: a mean over three runs and
@@ -170,7 +210,7 @@ pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnap
         })
         .collect();
     let coverage = view.coverage();
-    let cells = view
+    let cells: Vec<SnapshotCell> = view
         .occupied()
         .into_iter()
         .filter_map(|cell| {
@@ -213,9 +253,17 @@ pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnap
                         hi: d.bootstrap_ci.hi,
                     },
                 }),
+                // Only when there is no figure, and then always: an absence a
+                // reader cannot account for is the thing rule 5 exists to stop.
+                absent: match entry.fitness.get(metric) {
+                    Some(_) => None,
+                    None if entry.status == EntryStatus::Unscored => Some(FitnessAbsent::Unscored),
+                    None => Some(FitnessAbsent::NotUnderMetric),
+                },
             })
         })
         .collect();
+    let without_fitness = cells.iter().filter(|c| c.fitness.is_none()).count() as u64;
     SearchSnapshot {
         spec: SnapshotSpec {
             id: spec.id.clone(),
@@ -229,7 +277,9 @@ pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnap
             total: coverage.total,
             fraction: coverage.fraction,
         },
+        metric: metric.clone(),
         unscored: view.unscored().len() as u64,
+        without_fitness,
         rebuilt: false,
         as_of,
         cells,

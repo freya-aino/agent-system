@@ -136,6 +136,13 @@
         <dd>{(data.coverage.total - data.coverage.occupied).toLocaleString()}</dd>
       </div>
       <div><dt>unscored</dt><dd>{data.unscored}</dd></div>
+      <!-- The count the sheet draws. These two used to disagree: `unscored` counts
+           a status, while a cell loses its figure whenever it has no distribution
+           under the selection metric, which a committed entry can also lack. -->
+      <div>
+        <dt>no figure</dt>
+        <dd class:warn={data.without_fitness > 0}>{data.without_fitness ?? 0}</dd>
+      </div>
       <div><dt>islands</dt><dd>{data.spec.islands}</dd></div>
       <div><dt>generation</dt><dd>{data.generation}</dd></div>
     </dl>
@@ -152,6 +159,9 @@
       <p class="axis">
         facets <strong>{view.fx.name}</strong> across · <strong>{view.fy.name}</strong> down
         — every plate <strong>{view.px.name}</strong> × <strong>{view.py.name}</strong>, one scale
+        {#if data.metric}
+          · figures under <strong title={data.metric}>{short(data.metric)}</strong>
+        {/if}
       </p>
       <div class="plates">
         {#each view.plates as plate (plate.key)}
@@ -166,7 +176,20 @@
                 {#if cell === null}
                   <i class="c"></i>
                 {:else if !cell.fitness}
-                  <i class="c unscored" title="unscored — no record yet"></i>
+                  <!-- Held, but no figure. Which absence it is decides the mark:
+                       waiting to be measured is not the same as measured on some
+                       other metric, and one grey square for both says neither. -->
+                  <button
+                    class="c nofigure"
+                    class:other-metric={cell.absent === 'not_under_metric'}
+                    class:on={selected && selected.cell === cell.cell}
+                    title={`${cell.cell} — ${
+                      cell.absent === 'not_under_metric'
+                        ? 'measured, but not on this archive\u2019s metric'
+                        : 'unscored \u2014 no record yet'
+                    }`}
+                    on:click={() => (selected = cell)}
+                  ></button>
                 {:else}
                   <button
                     class="c held {step(cell.fitness.mean)}"
@@ -188,7 +211,8 @@
       <p class="legend">
         <span><i class="c held d4"></i> holds an elite</span>
         <span><i class="c held d4 thin"></i> thin, n&lt;20</span>
-        <span><i class="c unscored"></i> unscored</span>
+        <span><i class="c nofigure"></i> unscored — never measured</span>
+        <span><i class="c nofigure other-metric"></i> measured, not on this metric</span>
         <span><i class="c"></i> unreached — ground, not a low value</span>
       </p>
     </section>
@@ -211,7 +235,15 @@
           <dt>fitness</dt>
           <dd>
             {#if !selected.fitness}
-              <span class="none">unscored — no record yet, which is not a zero</span>
+              {#if selected.absent === 'not_under_metric'}
+                <span class="none">
+                  measured, but not under this archive's selection metric — so there
+                  is nothing here that could be compared against the other cells,
+                  which is not the same as a zero and not the same as unmeasured
+                </span>
+              {:else}
+                <span class="none">unscored — no record yet, which is not a zero</span>
+              {/if}
             {:else}
               <span class="mean">{selected.fitness.mean.toFixed(3)}</span>
               {#if selected.fitness.bootstrap_ci}
@@ -400,10 +432,22 @@
     background: transparent;
     border: 1.5px solid var(--warn);
   }
-  .unscored {
+  /* Never measured: a half mark, because half of what a cell should carry is
+     there — the elite, and no figure for it. */
+  .nofigure {
     border-color: transparent;
     background: linear-gradient(to top, var(--fg-3) 50%, transparent 50%);
     opacity: 0.6;
+  }
+  /* Measured on another metric: hatched rather than half, because the evidence
+     exists and is simply not comparable on this sheet. */
+  .nofigure.other-metric {
+    opacity: 0.75;
+    background: repeating-linear-gradient(
+      45deg,
+      var(--fg-3) 0 1px,
+      transparent 1px 3px
+    );
   }
   .on {
     outline: 2px solid var(--accent);
@@ -510,6 +554,10 @@
     color: var(--fg-3);
     font-style: italic;
     font-size: var(--t-sm);
+  }
+
+  dd.warn {
+    color: var(--warn);
   }
 
   .muted,

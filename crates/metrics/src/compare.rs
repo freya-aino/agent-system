@@ -10,6 +10,12 @@
 //! * **Direction.** The recorded difference is `(a − b)` signed by the metric's
 //!   `direction`, so **positive always means a is better**. A cost comparison and a
 //!   quality comparison are then read identically.
+//! * **An unmeasured record and an unpaired comparison are different refusals.** A
+//!   metric no trace could be scored for is recorded as an `na` verdict and an
+//!   *empty* sample set rather than an absent one, so a record that had measured
+//!   nothing at all used to be refused with "no shared `(task, seed)` pairs" — a
+//!   statement about keys, for a fault that was in the runs. The two are separated
+//!   here, and each refusal names the records it is about.
 //! * **Alpha.** The 0.05 per-decision budget is spent 0.01 at the node stage, 0.02 at
 //!   the agent stage and 0.02 at the gate ([`Stage`]), with O'Brien–Fleming spending
 //!   inside a stage that adds replicates sequentially. A test therefore cannot
@@ -125,15 +131,63 @@ pub fn compare_with_margin(
     }
 
     let (Some(sa), Some(sb)) = (a.samples(metric), b.samples(metric)) else {
+        let (unit, record) = if a.samples(metric).is_none() {
+            (&a.record.unit, a)
+        } else {
+            (&b.record.unit, b)
+        };
         return Err(MetricsError::NoSamples {
             metric: metric.clone(),
+            unit: unit.clone(),
+            detail: format!(
+                "the record carries no sample set for it at all; {}",
+                unmeasured(record)
+            ),
         });
     };
+    // An **empty** sample set is not an unpaired comparison. `evaluate_from_traces`
+    // records a metric no trace could be scored for as an `na` verdict and an empty
+    // sample vector, which is still a present vector — so this used to fall through
+    // to `pair_up`, come back empty, and be reported as "no shared (task, seed)
+    // pairs". That message sent an operator looking for a seed-derivation bug when
+    // the truth was that one of the two records measured nothing: every run behind
+    // it was unscorable, which is what an infra failure on every run looks like.
+    if sa.is_empty() || sb.is_empty() {
+        let (unit, record) = if sa.is_empty() {
+            (&a.record.unit, a)
+        } else {
+            (&b.record.unit, b)
+        };
+        return Err(MetricsError::NoSamples {
+            metric: metric.clone(),
+            unit: unit.clone(),
+            detail: format!(
+                "its sample set for this metric is empty, so there is nothing to \
+                 pair against the record for {}; {}",
+                if sa.is_empty() {
+                    &b.record.unit
+                } else {
+                    &a.record.unit
+                },
+                unmeasured(record)
+            ),
+        });
+    }
     let pairs = pair_up(sa, sb)?;
     if pairs.is_empty() {
-        return Err(MetricsError::mismatch(
-            "no shared (task, seed) pairs; a comparison must be paired",
-        ));
+        // Both sides measured something and the two sets do not meet. The keys are
+        // the diagnosis, so they travel with the refusal: which records, how many
+        // samples each, and the tasks and seeds each was measured on.
+        return Err(MetricsError::mismatch(format!(
+            "the records for {} and {} share no (task, seed) pair, so there is \
+             nothing to compare: {} has {}, {} has {}. A comparison must be paired.",
+            a.record.unit,
+            b.record.unit,
+            a.record.unit,
+            keys_of(sa),
+            b.record.unit,
+            keys_of(sb),
+        )));
     }
 
     // Direction normalisation: positive means "a better", always.
@@ -192,6 +246,62 @@ fn decide(outcome: &agent_core::stats::PairedOutcome, abs_margin: f64) -> Compar
     } else {
         ComparisonVerdict::Inconclusive
     }
+}
+
+/// What a record was measured on, in one line: the keys a paired test joins by.
+/// Bounded at a few of each, because a record carries one sample per `(task, seed)`
+/// and this is read by a person.
+fn keys_of(samples: &[Sample]) -> String {
+    let mut tasks: Vec<&str> = samples.iter().map(|s| s.task.as_str()).collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+    let mut seeds: Vec<i64> = samples.iter().map(|s| s.seed).collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+    format!(
+        "{} samples over {} task(s) {} and {} seed(s) {}",
+        samples.len(),
+        tasks.len(),
+        listed(tasks.iter().map(|t| (*t).to_owned())),
+        seeds.len(),
+        listed(seeds.iter().map(i64::to_string)),
+    )
+}
+
+/// The first few of a list, with the count of what is elided — never the whole of
+/// it, and never a bare count either: a key an operator can grep for is the point.
+fn listed(values: impl Iterator<Item = String>) -> String {
+    const SHOWN: usize = 4;
+    let values: Vec<String> = values.collect();
+    let shown = values.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+    if values.len() > SHOWN {
+        format!("[{}, … {} more]", shown.join(", "), values.len() - SHOWN)
+    } else {
+        format!("[{}]", shown.join(", "))
+    }
+}
+
+/// Why a record measured nothing, in the record's own words: the unscored count and
+/// the reasons it was given. A run excluded as `infra_error` says nothing about the
+/// candidate (`extract::Unscorable`), so a record of nothing but those is a
+/// statement about the environment, and this is where an operator reads it.
+fn unmeasured(record: &Evaluated) -> String {
+    let unscored = &record.record.unscored;
+    if unscored.n == 0 {
+        return "the record reports no unscored runs either, so it was built from no \
+                traces at all"
+            .to_owned();
+    }
+    let reasons: Vec<String> = unscored
+        .reason
+        .iter()
+        .map(|(reason, n)| format!("{reason}: {n}"))
+        .collect();
+    format!(
+        "the record reports {} unscored run(s) ({})",
+        unscored.n,
+        reasons.join(", ")
+    )
 }
 
 struct Pair {
@@ -341,8 +451,45 @@ mod tests {
         assert_eq!(with_margin.verdict, ComparisonVerdict::NonInferior);
     }
 
+    /// The same unit, measured in an environment that was not working: every run
+    /// failed on infra, which C3 excludes as evidence because it says nothing about
+    /// the candidate. The record exists, names the metric, and holds **no sample**.
+    fn unmeasured_record(unit: u8, n: usize) -> Evaluated {
+        let cdef = def::cost();
+        let cref = def::metric_ref(&cdef).unwrap();
+        let defs = BTreeMap::from([(cref.clone(), cdef)]);
+        let suite = def::suite(
+            "t",
+            SuiteStage::Full,
+            vec![cref.clone()],
+            def::constraint_set(&cref, 0.0, &cref, 1e9),
+            42,
+        )
+        .unwrap();
+        let traces: Vec<Trace> = (0..n)
+            .map(|i| {
+                let mut t = fx::fixture_trace();
+                t.unit = HashId::from_sha256([unit; 32]);
+                t.task = Some(format!("task{i}"));
+                t.seed = i as i64;
+                t.failure = Some(agent_contracts::trace_event::FailureKind::InfraError);
+                t
+            })
+            .collect();
+        let refs: Vec<&Trace> = traces.iter().collect();
+        evaluate_from_traces(
+            &HashId::from_sha256([unit; 32]),
+            &HashId::from_sha256([3; 32]),
+            &refs,
+            &suite,
+            &defs,
+            None,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn unpaired_records_are_refused_not_averaged() {
+    fn unpaired_records_are_refused_not_averaged_and_the_refusal_names_both_records() {
         let cdef = def::cost();
         let cref = def::metric_ref(&cdef).unwrap();
         let a = evaluated(1, &[0.1, 0.1, 0.1]);
@@ -356,6 +503,65 @@ mod tests {
             err.code(),
             agent_contracts::ErrorCode::MetricVersionMismatch
         );
+        // Both records, and the keys each was measured on. A refusal that said only
+        // "no shared (task, seed) pairs" told an operator nothing about which two
+        // records failed to pair or why.
+        let message = err.to_string();
+        for expected in [
+            a.record.unit.as_str(),
+            b.record.unit.as_str(),
+            "task0",
+            "other0",
+        ] {
+            assert!(message.contains(expected), "{expected} missing: {message}");
+        }
+    }
+
+    /// The defect this test exists for: a record whose every run was unscorable
+    /// carries an **empty** sample set for the metric, not an absent one, so the
+    /// comparison used to fall through to `pair_up`, come back with nothing, and be
+    /// reported as an unpaired comparison. A whole search run was refused 3,331
+    /// times with that message while the actual fault was that nothing had been
+    /// measured at all.
+    #[test]
+    fn a_record_whose_every_run_was_unscorable_is_refused_as_unmeasured_not_as_unpaired() {
+        let cdef = def::cost();
+        let cref = def::metric_ref(&cdef).unwrap();
+        let measured = evaluated(1, &[0.1, 0.1, 0.1, 0.1, 0.1]);
+        let nothing = unmeasured_record(2, 5);
+        assert_eq!(
+            nothing.samples(&cref).map(<[_]>::len),
+            Some(0),
+            "the metric is present with an empty sample set, which is what made the \
+             old message possible"
+        );
+
+        let err = compare(&measured, &nothing, &cdef, &cref, &TestSpec::default(), 7).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            matches!(err, MetricsError::NoSamples { .. }),
+            "a record that measured nothing is a measurement failure, not a pairing \
+             failure: {err:?}"
+        );
+        assert!(
+            !message.contains("no shared (task, seed) pairs"),
+            "and it must not be reported as one: {message}"
+        );
+        // The refusal names the record that measured nothing, the record it would
+        // have been paired against, the metric, and why there is no sample.
+        for expected in [
+            nothing.record.unit.as_str(),
+            measured.record.unit.as_str(),
+            cref.as_str(),
+            "infra_error: 5",
+        ] {
+            assert!(message.contains(expected), "{expected} missing: {message}");
+        }
+
+        // Either side, and in either order: the message names the empty one.
+        let err = compare(&nothing, &measured, &cdef, &cref, &TestSpec::default(), 7).unwrap_err();
+        assert!(matches!(err, MetricsError::NoSamples { .. }), "{err:?}");
+        assert!(err.to_string().contains(nothing.record.unit.as_str()));
     }
 
     #[test]

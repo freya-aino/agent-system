@@ -38,9 +38,15 @@ fn registry(loaded: &format::Loaded) -> (InMemoryRegistry, Vec<HashId>) {
                 units.push(hash);
             }
             // Data, not closure: the workload, the metric definitions, the price
-            // table and the starting evaluation. C1's registry does not hold them
-            // and a run reaches them by hash, not through the closure.
-            DomainTag::Dataset | DomainTag::Metric | DomainTag::PriceTable => {}
+            // table, the starting evaluation and the gate policy. C1's registry
+            // does not hold them and a run reaches them by hash, not through the
+            // closure. `Manifest` is the gate policy's tag because a policy's
+            // identity is its content with `id` excluded, hashed under that tag —
+            // see `batch::Workshop::gate_policy`.
+            DomainTag::Dataset
+            | DomainTag::Metric
+            | DomainTag::PriceTable
+            | DomainTag::Manifest => {}
             other => panic!("{} has an unexpected domain {other:?}", object.id),
         }
     }
@@ -191,7 +197,9 @@ async fn the_shipped_set_imports_into_a_store_and_reads_back() {
     let report = agent_seeds::import::import(&loaded, &mut sink)
         .await
         .expect("the import");
-    assert_eq!(report.objects_put, 32, "the whole set");
+    // The set's own count rather than a literal: the claim is "all of it", and a
+    // number here only records how many objects the set had the day it was written.
+    assert_eq!(report.objects_put, loaded.objects.len(), "the whole set");
     assert_eq!(report.seeds_committed, 3, "three seeds, three populations");
     assert!(!report.no_op);
 
