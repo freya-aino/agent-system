@@ -79,6 +79,11 @@ tested, layers 4–5 are the algorithms that operate on them. Their learned para
 `contracts/README.md` (the index and its dependency order) → the contracts → the component specs
 `C0` … `C13` → `docs/stack.md` for the implementation choices → `docs/roadmap.md` for the build order.
 
+`docs/harness-survey.md` reads the 2026 harness landscape against these contracts and marks what
+this data model cannot express; `docs/harness-adaptations.md` is the resulting list of contract
+deltas, ordered, with one scope decision (weight training) still open and one refusal recorded.
+Neither is normative: a delta becomes real when it lands in the contract it names.
+
 ## Naming history
 Biology-based names were replaced by agentic-framework names on 2026-11-06. Old names appear only here:
 
