@@ -1,45 +1,94 @@
 <script>
-  // The shell: a token, six views, and the live feed indicator.
+  // The shell: a token, the route table, and the live feed indicator.
   //
   // Deliberately plain. Every number on these pages is the service's, every
   // permission decision is the service's, and the UI's whole job is to show the
   // trade-offs the system is making without flattening them into a score.
   //
+  // **The route comes from `lib/router.js` and nowhere else.** This used to slice
+  // the hash and look the result up in a seven-entry list, which meant no URL with
+  // a parameter or a query reached anything: `#/promotions/<id>`, `#/units/<hash>`
+  // and `#/audit?kind=approved` all fell through the `?? views[0]` and rendered
+  // Archive. For an operations team whose saved query *is* the URL — there is no
+  // saved-query storage — that silently showed the reader a different page from the
+  // one the sender was looking at. The table's 15 routes, its `:param` segments and
+  // its deliberate `name: 'unknown'` are the whole of that feature.
+  //
   // The feed is read once, here, as a store (`lib/stores/feed.js`). One reader for
   // the page: a second would hold a second cursor, and "am I seeing events at all"
   // would have two answers.
   import Archive from './views/Archive.svelte'
+  import Overview from './views/Overview.svelte'
   import Served from './views/Served.svelte'
   import Swarms from './views/Swarms.svelte'
   import Promotions from './views/Promotions.svelte'
   import Allocation from './views/Allocation.svelte'
   import Capacity from './views/Capacity.svelte'
   import Operations from './views/Operations.svelte'
+  import Unrouted from './views/Unrouted.svelte'
   import Refusal from './lib/components/Refusal.svelte'
+  import { href, route } from './lib/router.js'
   import { announceSession, health, money, setToken, token } from './lib/api.js'
   import { acknowledgeLag, feed, isBoundary, start, stopFeed, WINDOW } from './lib/stores/feed.js'
 
-  const views = [
-    ['archive', 'Archive', Archive],
-    ['served', 'Served surface', Served],
-    ['swarms', 'Swarms', Swarms],
-    ['promotions', 'Promotions', Promotions],
-    ['allocation', 'Allocation', Allocation],
-    ['capacity', 'Capacity', Capacity],
-    ['operations', 'Operations', Operations],
+  // Which component answers which route name. The names are the router table's, not
+  // this file's: a name here that the table does not carry would be a view nothing
+  // can reach.
+  //
+  // `Operations` answers three of them. `SPEC.md`'s inventory lists Experiments,
+  // Budgets and Safety as three views and this one page is still all three, so each
+  // of their URLs lands on the page that holds the answer rather than on an error.
+  // Splitting it is the port off `Fetch.svelte`, not this change.
+  const VIEWS = {
+    overview: Overview,
+    served: Served,
+    members: Swarms,
+    archive: Archive,
+    promotions: Promotions,
+    allocation: Allocation,
+    capacity: Capacity,
+    experiments: Operations,
+    budgets: Operations,
+    safety: Operations,
+  }
+
+  // The rail, in the inventory's order. `names` is every route the entry is the
+  // current one for, so a deep link into a parameterised route still marks its
+  // section — `#/promotions/<id>` is Promotions.
+  //
+  // Campaigns and Audit are in the inventory and have no view. They are listed and
+  // marked, not hidden: a rail that silently omitted them would make "this interface
+  // has no audit view" indistinguishable from "I cannot find it".
+  const RAIL = [
+    { to: '/', names: ['overview'], label: 'Overview' },
+    { to: '/served', names: ['served'], label: 'Served surface' },
+    { to: '/members', names: ['members'], label: 'Live members' },
+    { to: '/archive', names: ['archive'], label: 'Archive' },
+    { to: '/campaigns', names: ['campaigns'], label: 'Campaigns' },
+    { to: '/promotions', names: ['promotions', 'promotion'], label: 'Promotions' },
+    { to: '/allocation', names: ['allocation'], label: 'Allocation' },
+    { to: '/capacity', names: ['capacity'], label: 'Capacity' },
+    { to: '/experiments', names: ['experiments', 'budgets', 'safety'], label: 'Operations' },
+    { to: '/audit', names: ['audit'], label: 'Audit' },
   ]
 
-  let current = (location.hash || '#archive').slice(1)
+  /** The rail entries that lead somewhere, for the way back out of a bad link. */
+  const BUILT = RAIL.filter((entry) => entry.names.some((name) => VIEWS[name]))
+
   let entered = token()
   /** @type {any} */
   let status = null
   /** @type {any} */
   let refusal = null
 
-  function go(name) {
-    current = name
-    location.hash = `#${name}`
-  }
+  // A matched route with no view and an unmatched path are different news, and
+  // `Unrouted` says which. Neither redirects: landing on a page that answers a
+  // different question reads as an answer (rule 7 is about reaching the view that
+  // explains a thing, not about always reaching *a* view).
+  $: view = VIEWS[$route.name] ?? null
+  /** @type {'unknown' | 'unbuilt'} */
+  let unroutedReason = 'unknown'
+  $: unroutedReason = $route.name === 'unknown' ? 'unknown' : 'unbuilt'
 
   // The strip shows the tail of the feed. Events only — no payloads, because a
   // `no_sample` run has none and there is no privileged view that would show one
@@ -71,14 +120,12 @@
 
   if (typeof window !== 'undefined') {
     window.addEventListener('beforeunload', () => stopFeed())
-    window.addEventListener('hashchange', () => {
-      current = (location.hash || '#archive').slice(1)
-    })
+    // No `hashchange` listener here: the `route` store owns that subscription, and a
+    // second one would be a second answer to what the URL currently is.
   }
 
   let feedOpen = false
 
-  $: view = views.find(([name]) => name === current) ?? views[0]
   // The tail, not the window. Twelve lines in a 20rem column; the rest of the 1000
   // the ring holds are Audit's to show, which is why this says which it is.
   $: tail = $feed.lines.slice(0, 12)
@@ -199,13 +246,27 @@
 {/if}
 </div>
 
+<!-- The rail is chrome, so it is plain anchors rather than `Link.svelte` — the
+     component carries the accent and the underline a link *in content* wants, which
+     is the wrong register for a nav. The hrefs still come from the router's own
+     `href()`, so there is one way to build a URL in this application. -->
 <nav aria-label="views">
-  {#each views as [name, label]}
+  {#each RAIL as entry}
+    {@const on = entry.names.includes($route.name)}
+    {@const built = entry.names.some((name) => VIEWS[name])}
     <a
-      href={`#${name}`}
-      class:on={name === current}
-      aria-current={name === current ? 'page' : undefined}
-      on:click={() => go(name)}>{label}</a
+      href={href(entry.to)}
+      class:on
+      class:unbuilt={!built}
+      aria-current={on ? 'page' : undefined}
+      title={built ? undefined : 'in the inventory; no view is written yet'}
+      >{entry.label}{#if !built}<!-- The marker is `aria-hidden` and not a `::after`
+        content string: generated content joins the accessible name, so a dash drawn
+        in CSS renamed the link to "Campaigns —" for a screen reader and for every
+        by-name lookup. --><i
+          class="nv"
+          aria-hidden="true">—</i
+        >{/if}</a
     >
   {/each}
 </nav>
@@ -213,7 +274,11 @@
 <main>
   <!-- A refusal is rendered, never guessed at. -->
   <Refusal error={refusal} act="read /healthz" retry={connect} />
-  <svelte:component this={view[2]} />
+  {#if view}
+    <svelte:component this={view} />
+  {:else}
+    <Unrouted reason={unroutedReason} destinations={BUILT} />
+  {/if}
 </main>
 
 {#if feedOpen}
@@ -411,6 +476,18 @@
     background: var(--accent-dim);
     color: var(--fg);
     font-weight: 500;
+  }
+  /* In the inventory, not written. Recessed rather than disabled: it is still a
+     link, and what it opens says what is missing. Nothing here is greyed out by
+     role — this is about a view that does not exist, which is a fact and not a
+     permission. */
+  nav a.unbuilt {
+    color: var(--fg-3);
+  }
+  nav a.unbuilt .nv {
+    float: right;
+    font-style: normal;
+    color: var(--line-strong);
   }
 
   main {

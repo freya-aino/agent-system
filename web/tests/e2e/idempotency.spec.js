@@ -70,7 +70,7 @@ test(
     // The kill switch is the clearest case: its buttons are never disabled while a
     // request is in flight, so the two clicks both land.
     await mockS1(page)
-    await openView(page, 'operations')
+    await openView(page, 'experiments')
     const engagements = await record(page, '**/killswitch', { delay: 400 })
 
     await page.getByRole('button', { name: 'Stop everything' }).dblclick()
