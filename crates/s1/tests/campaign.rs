@@ -191,8 +191,15 @@ async fn fixture(campaign: Option<CampaignConfig>) -> Fixture {
         }
     }
 
+    // 300 s, not the 30 s `agent_s1::shards::DEFAULT_TTL_MS` a deployment runs: this
+    // fixture hands the fence to `Loops` for the whole of a campaign slice and
+    // cannot re-take it mid-step, so its TTL is a bound on how long the test itself
+    // may take and not a statement about a deployment. At 30 s a full-workspace run
+    // here failed once at `writer.append` with `Fenced { shard: "pop-1-0", epoch: 0
+    // }` and did not reproduce in six later runs — a loaded machine, not a bug.
+    // `archive_pairing.rs` already leases for 300 s for the same reason.
     let fence = store
-        .lease(Zone::Inbound, SHARD, 30_000)
+        .lease(Zone::Inbound, SHARD, 300_000)
         .await
         .expect("the lease");
     let mut loops = Loops::new(

@@ -12,12 +12,17 @@
 // point of testing the built bundle.
 import { defineConfig } from 'vite'
 
+import { PREVIEW_PORT } from './preview-port.js'
+
 export default defineConfig({
   root: new URL('../../', import.meta.url).pathname,
   build: { outDir: 'dist' },
   preview: {
     host: '127.0.0.1',
-    port: 4173,
+    // Not 4173: parallel worktrees collided on it and tested each other's `dist/`
+    // (see preview-port.js). `playwright.config.js` passes the same port on the
+    // command line as well, so the two cannot disagree.
+    port: PREVIEW_PORT,
     strictPort: true,
   },
 })

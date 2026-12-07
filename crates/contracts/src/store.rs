@@ -262,6 +262,10 @@ pub fn indexed_field(kind: &str) -> Option<&'static str> {
         "funnel_stage" => "unit",
         "generation" => "population",
         "campaign_started" | "campaign_stopped" => "campaign",
+        // The checkpoint hash is this kind's subject, so indexing it would only
+        // restate `EventFilter.subject`; `campaign` is the one question an index
+        // adds, and it is the key the two campaign kinds above already carry.
+        "rl_policy_checkpoint" => "campaign",
         "sentinel_result" => "sentinel",
         "dataset_built" => "dataset",
         "region_refit" => "router",
@@ -270,7 +274,7 @@ pub fn indexed_field(kind: &str) -> Option<&'static str> {
         "gate_result" | "approved" | "rejected" => "proposal",
         "policy_issued" => "policy",
         "auto_incorporate_set" => "change_class",
-        "bundle_published" | "deployment_verified" | "deployment_failed" => "bundle",
+        "bundle_published" | "deployment_verified" | "deployment_failed" | "cold_start" => "bundle",
         "rollout_stage" | "rolled_back" | "demoted" => "deployment",
         "kill_switch" => "scope",
         "budget_exhausted" | "budget_alert" => "scope",
@@ -296,8 +300,46 @@ pub fn is_known_kind(kind: &str) -> bool {
                 | "gaming_alert"
                 | "calibration"
                 | "metric_audit"
-                | "cold_start"
         )
+}
+
+/// The kinds `indexed_field` names, harvested from its own source.
+///
+/// The same technique as `api.rs`'s route harvest, and for the same reason: the
+/// registry is a `match`, so nothing can enumerate it at runtime and a table that
+/// drifted from the spec would drift silently. It depends on the arm format —
+/// `"kind" | "kind" => "field",` on one line — which is how every arm is written.
+#[cfg(test)]
+fn indexed_field_arms() -> Vec<(String, String)> {
+    let source = include_str!("store.rs");
+    let body = source
+        .split_once("pub fn indexed_field(")
+        .expect("indexed_field is in this file")
+        .1
+        .split_once("_ => return None,")
+        .expect("the fallthrough closes the match")
+        .0;
+    let mut arms = Vec::new();
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        let Some((kinds, field)) = line.split_once("=>") else {
+            continue;
+        };
+        let field = field
+            .trim()
+            .trim_end_matches(',')
+            .trim_matches('"')
+            .to_owned();
+        for kind in kinds.split('|') {
+            let kind = kind.trim().trim_matches('"');
+            if !kind.is_empty() {
+                arms.push((kind.to_owned(), field.clone()));
+            }
+        }
+    }
+    arms
 }
 
 /// Convenience for the `data` of a `blob_expired` tombstone (events.md).
@@ -307,4 +349,96 @@ pub fn blob_expired_data(blob: &HashId, reason: &str, class: &str) -> Value {
     map.insert("reason".to_owned(), Value::String(reason.to_owned()));
     map.insert("class".to_owned(), Value::String(class.to_owned()));
     serde_json::to_value(map).expect("string map is representable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Harvests the `[ix]` markers out of `specs/events.md`: `(kind, field)` for a
+    /// kind that declares one, and `(kind, "")` for a kind that declares none.
+    ///
+    /// Only the first fenced block, which is the kind registry; the second is the
+    /// seed manifest and declares no kinds.
+    fn declared_kinds() -> Vec<(String, String)> {
+        let spec = include_str!("../specs/events.md");
+        let registry = spec
+            .split("```")
+            .nth(1)
+            .expect("the registry is the first fenced block");
+        let mut kinds: Vec<(String, String)> = Vec::new();
+        for line in registry.lines() {
+            // A kind is declared at column zero as `name { ... }`; its continuation
+            // lines are indented.
+            if let Some(name) = line.split_once(" {").map(|(name, _)| name.trim())
+                && !line.starts_with(' ')
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
+            {
+                kinds.push((name.to_owned(), String::new()));
+            }
+            if let Some((before, _)) = line.split_once("[ix]") {
+                let field = before
+                    .rsplit(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+                    .next()
+                    .expect("a field name before the marker");
+                let last = kinds
+                    .last_mut()
+                    .expect("an `[ix]` marker belongs to a declared kind");
+                assert!(last.1.is_empty(), "{} declares two indexed fields", last.0);
+                last.1 = field.to_owned();
+            }
+        }
+        kinds
+    }
+
+    /// `specs/events.md` and `indexed_field` are one registry, and this is the test
+    /// that says so.
+    ///
+    /// `rl_policy_checkpoint` was emitted (`crates/s1/src/rl.rs`) and registered in
+    /// neither, so it had no indexed field and `is_known_kind` was false for it: the
+    /// rule that a kind is registered in both in the same change as its emitter was
+    /// prose and a review habit. Running this found a second case — `cold_start`
+    /// declared `bundle[ix]` in the spec and had no entry here, so a filter on the
+    /// one field that kind publishes as indexed matched nothing.
+    #[test]
+    fn every_indexed_field_in_the_spec_is_the_one_this_table_names() {
+        let declared = declared_kinds();
+        assert!(
+            declared.len() > 40,
+            "the harvest found only {} kinds, so it has gone blind",
+            declared.len()
+        );
+        for (kind, field) in &declared {
+            if field.is_empty() {
+                assert_eq!(
+                    indexed_field(kind),
+                    None,
+                    "{kind} declares no `[ix]` field in the spec"
+                );
+            } else {
+                assert_eq!(
+                    indexed_field(kind),
+                    Some(field.as_str()),
+                    "{kind} declares `{field}[ix]` in the spec"
+                );
+            }
+            assert!(
+                is_known_kind(kind),
+                "{kind} is in the spec and unknown to this build"
+            );
+        }
+        // The other direction, which is the one that went wrong: a kind this table
+        // indexes and the spec does not declare.
+        for (kind, field) in indexed_field_arms() {
+            assert!(
+                declared
+                    .iter()
+                    .any(|(name, declared)| name == &kind && declared == &field),
+                "this table indexes {kind} on {field} and events.md declares no such kind"
+            );
+        }
+    }
 }

@@ -46,6 +46,17 @@ use crate::writer::Log;
 
 /// The event kind that names a checkpoint. The subject **is** the checkpoint
 /// object's hash, so "which policy is current" is a read of the log's last one.
+///
+/// Registered in `crates/contracts/specs/events.md`, in `store::indexed_field` (on
+/// `campaign`) and in `contracts::events` as `RlPolicyCheckpoint`. It is **not** in
+/// `obs::feed::AUDIT_KINDS`, and that is a decision rather than an omission: that
+/// list is a deployed Unit's audit trail, and the configuration changes it names are
+/// admin acts deciding what a deployment serves — issuing an allocation policy,
+/// handing a change class to automatic incorporation. A checkpoint is neither. It is
+/// written by the writer loop as a consequence of a slice running, one per
+/// `meta_optimizer_step`, and no deployed Unit serves anything differently because
+/// of it; putting it in the list would put a per-slice stream into every Unit's
+/// history and make the one admin act in it harder to find.
 pub const CHECKPOINT_KIND: &str = "rl_policy_checkpoint";
 
 /// The last checkpoint the log names, continued over another page.
@@ -346,5 +357,44 @@ mod tests {
         assert_eq!(second, first);
         let third = fold_checkpoint(second, &[event(CHECKPOINT_KIND, 4, 3)]);
         assert_eq!(third, Some(HashId::from_sha256([4; 32])));
+    }
+
+    /// The kind this file emits is registered where every other kind is registered.
+    ///
+    /// It was emitted and registered nowhere: not in
+    /// `crates/contracts/specs/events.md`, not in `store::indexed_field`, so
+    /// `is_known_kind` was false for it and `EventFilter.data` could not name a
+    /// field of it. Found while reading the registry for another kind. The three
+    /// assertions are the three places a kind has to be, and the last one is what
+    /// makes the index entry worth having: the indexed field must be a field the
+    /// emitter actually writes.
+    #[test]
+    fn the_kind_this_emits_is_registered_with_an_indexed_field_the_draft_carries() {
+        assert!(agent_contracts::store::is_known_kind(CHECKPOINT_KIND));
+        let field = agent_contracts::store::indexed_field(CHECKPOINT_KIND)
+            .expect("the kind declares an indexed field");
+        assert_eq!(field, "campaign");
+
+        let policy = agent_meta_optimizer::rl::Policy::new(
+            vec!["prompt_edit".to_owned(), "model_swap".to_owned()],
+            0.2,
+        )
+        .expect("a policy");
+        let learned = Learned::new(policy, Features::of(4, 2, false, 0.3));
+        let campaign = HashId::from_sha256([0x5a; 32]);
+        let draft = checkpoint_draft(&campaign, &learned.checkpoint()).expect("the draft");
+        assert_eq!(draft.kind, CHECKPOINT_KIND);
+        assert_eq!(
+            draft.data.get(field).and_then(|v| v.as_str()),
+            Some(campaign.as_str()),
+            "the indexed field has to be a field the emitter writes"
+        );
+        // And the data is the registered shape, so a reader of the feed parses it
+        // rather than guessing at it.
+        let typed: agent_contracts::events::RlPolicyCheckpoint =
+            serde_json::from_value(draft.data.clone()).expect("the registered shape");
+        assert_eq!(typed.campaign, campaign);
+        assert_eq!(typed.arms, ["prompt_edit", "model_swap"]);
+        assert!(!typed.adopted, "an untrained policy has adopted nothing");
     }
 }

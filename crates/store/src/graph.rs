@@ -119,9 +119,8 @@ impl<B: Backend, C: Clock> Store<B, C> {
             ));
         }
         if !self.has(zone, child).await? {
-            return Err(StoreError::UnknownParent {
+            return Err(StoreError::UnknownChild {
                 child: child.clone(),
-                parent: child.clone(),
             });
         }
         for parent in parents {
