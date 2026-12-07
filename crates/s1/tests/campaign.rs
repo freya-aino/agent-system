@@ -342,6 +342,99 @@ async fn a_campaign_runs_its_slices_and_the_log_records_the_decision_and_the_wor
     assert!(f.loops.meta_optimizer_step(&SHARD.to_owned()).is_ok());
 }
 
+/// The fold reads what C7 actually emitted, out of the log it was appended to.
+///
+/// `campaign::fold` exists so `GET /campaigns` is a claim about the deployment
+/// rather than about this process: without it the route could only report the
+/// campaign running right now, and a restart would erase every campaign that had
+/// finished. Pinned here rather than only in the unit tests because the unit tests
+/// hand the fold events this crate wrote, and what has to hold is that the fold
+/// reads **C7's** shapes — which is also where the one ambiguity is: a slice rides
+/// on the `generation` kind, and only `value` tells it from C6's own generation.
+#[tokio::test]
+async fn the_campaign_a_restart_reads_back_is_the_campaign_c7_ran() {
+    let mut f = fixture(Some(declared(MethodRef::Mcmc))).await;
+    let produced = f
+        .loops
+        .meta_optimizer_step(&SHARD.to_owned())
+        .expect("the campaign runs");
+
+    let mut writer = Writer::new(SHARD.to_owned(), "s1-a");
+    let mut log = StoreLog::new(Arc::clone(&f.store));
+    writer
+        .append(&produced.events, &mut log, &f.fence)
+        .await
+        .expect("the append");
+
+    // A second reader over the same log, in pages, which is how a restart folds it.
+    let reader = StoreLog::new(Arc::clone(&f.store));
+    let mut ledger = agent_s1::campaign::Ledger::default();
+    let mut from = 0u64;
+    loop {
+        let page = reader.read(&SHARD.to_owned(), from, 4).await.expect("read");
+        if page.is_empty() {
+            break;
+        }
+        from += page.len() as u64;
+        ledger = agent_s1::campaign::fold(ledger, &page);
+    }
+
+    assert_eq!(
+        ledger.unreadable(),
+        0,
+        "every campaign event C7 emits decodes to the contract shape it declares"
+    );
+    assert_eq!(
+        ledger.len(),
+        1,
+        "one campaign ran, and a bare generation is not a second one"
+    );
+    let record = ledger
+        .get(&HashId::from_sha256([0x5a; 32]))
+        .expect("the campaign the config declared");
+    assert_eq!(record.starts, 1);
+    assert_eq!(record.stops, 1);
+    let declared = record
+        .declared
+        .as_ref()
+        .expect("`campaign_started` is in the log");
+    assert_eq!(declared.method, MethodRef::Mcmc);
+    assert_eq!(declared.budget.cost, 2.0);
+    assert_eq!(
+        declared.optimizer_template, f.config.config_ref,
+        "the L4 Unit the campaign configured is the one the population runs under"
+    );
+    assert_eq!(
+        record.last_stop.as_ref().map(|stop| stop.reason),
+        Some(agent_contracts::events::StopReason::Budget),
+        "the hard backstop fired, which is what a one-generation campaign asked for"
+    );
+    // The slices, which is the figure the Campaigns view asks for — and the one
+    // that would have been wrong if the fold had counted every `generation`.
+    assert!(
+        record.slices.n >= 1,
+        "a campaign's slices are in the log as `generation` events carrying a value"
+    );
+    let slices = produced
+        .events
+        .iter()
+        .filter(|draft| draft.kind == "generation" && draft.data.get("value").is_some())
+        .count() as u64;
+    assert_eq!(
+        record.slices.n, slices,
+        "exactly the slice records, and none of C6's own generations"
+    );
+    assert!(
+        record.slices.spent.cost > 0.0,
+        "a slice's cost is what equal-budget comparison rests on: {:?}",
+        record.slices
+    );
+    assert!(
+        record.slices.last_value.is_some(),
+        "a slice carries the value the campaign ranked it on"
+    );
+}
+
 /// A campaign naming `rl` is refused, because this service holds no trained policy
 /// and running the bandit instead would report the result under a method that did
 /// not produce it.

@@ -57,6 +57,14 @@ pub enum Route {
     /// to three lowercase segments out of this file's own string literals. The
     /// path literal is written here and nowhere else.
     Archive,
+    /// The campaigns this shard's log names, and the one the writer is driving.
+    ///
+    /// One lowercase segment, under the same rule as [`Route::Archive`]: the path
+    /// literal is written here and nowhere else, because
+    /// `the_document_covers_exactly_the_routes_the_router_serves` harvests this
+    /// file's own string literals to enumerate the router.
+    ListCampaigns,
+    GetCampaign(String),
     ListKillSwitches,
     EngageKillSwitch,
     ReleaseKillSwitch(String),
@@ -117,6 +125,9 @@ impl Route {
 
             ("GET", ["archive"]) => Route::Archive,
 
+            ("GET", ["campaigns"]) => Route::ListCampaigns,
+            ("GET", ["campaigns", id]) => Route::GetCampaign((*id).to_owned()),
+
             ("GET", ["killswitch"]) => Route::ListKillSwitches,
             ("POST", ["killswitch"]) => Route::EngageKillSwitch,
             ("DELETE", ["killswitch", id]) => Route::ReleaseKillSwitch((*id).to_owned()),
@@ -152,6 +163,8 @@ impl Route {
             | Route::QueryEvents
             | Route::SubscribeEvents
             | Route::Archive
+            | Route::ListCampaigns
+            | Route::GetCampaign(_)
             | Route::ListKillSwitches
             | Route::Asset(_)
             | Route::Me
@@ -399,6 +412,8 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("get", "/events", Route::QueryEvents),
         ("get", "/events/subscribe", Route::SubscribeEvents),
         ("get", "/archive", Route::Archive),
+        ("get", "/campaigns", Route::ListCampaigns),
+        ("get", "/campaigns/{id}", Route::GetCampaign(String::new())),
         ("get", "/killswitch", Route::ListKillSwitches),
         ("post", "/killswitch", Route::EngageKillSwitch),
         (
@@ -582,6 +597,37 @@ mod tests {
         let admitted = admit(&Route::Archive, Some(&human(Role::Viewer)), &json!({})).unwrap();
         assert_eq!(admitted.idempotency_key, None, "a read carries no key");
         assert!(admitted.actor.is_some(), "every call is attributed");
+    }
+
+    /// The Campaigns view in `web/SPEC.md` asks what the meta-optimizer is
+    /// spending, under which method, and whether it is beating its baseline — and
+    /// nothing served any of it. Both routes are reads: C7's campaign is driven by
+    /// the writer under the shard's fence, never by a caller, so there is no method
+    /// on this path that changes one.
+    #[test]
+    fn the_campaign_routes_are_reads_a_viewer_may_perform_and_no_caller_drives_a_campaign() {
+        assert_eq!(Route::parse("GET", "/campaigns"), Route::ListCampaigns);
+        assert_eq!(
+            Route::parse("GET", "/campaigns/sha256:aa"),
+            Route::GetCampaign("sha256:aa".into())
+        );
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/campaigns"),
+                Route::NotFound,
+                "{method} /campaigns: a campaign is the writer's to run, not a caller's"
+            );
+        }
+        for route in [Route::ListCampaigns, Route::GetCampaign("c".into())] {
+            assert_eq!(route.action(), Action::Read);
+            assert!(!route.mutating(), "{route:?}");
+            assert!(!route.public(), "{route:?}");
+            let err = admit(&route, None, &json!({})).unwrap_err();
+            assert_eq!(err.status(), 401, "{route:?}");
+            let admitted = admit(&route, Some(&human(Role::Viewer)), &json!({})).unwrap();
+            assert_eq!(admitted.idempotency_key, None, "a read carries no key");
+            assert!(admitted.actor.is_some(), "every call is attributed");
+        }
     }
 
     #[test]

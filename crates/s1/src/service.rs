@@ -185,6 +185,24 @@ pub struct Service {
     /// the writer's task, and a read that locked it would contend with the
     /// selection step.
     pub search_status: Option<crate::loops::SearchStatus>,
+    /// The campaign the writer is driving, published by the writer tick.
+    ///
+    /// The third thing published this way, and for the same reason as the first two:
+    /// the `Campaign` lives in the `Loops` inside the writer's task, and a read
+    /// that locked it would contend with the campaign step for the lock a slice
+    /// needs. `None` where `[search.campaign]` declares nothing.
+    ///
+    /// **This is the campaign running now, not the campaign's history.** The
+    /// history is [`Service::campaigns`], which is a fold of the log.
+    pub campaign_running: Option<crate::campaign::Running>,
+    /// Every campaign this shard's log names, folded from it.
+    ///
+    /// A read model like every other here: filled by [`Service::replay`], at
+    /// start-up over the whole log in pages and then on every batch the writer reads
+    /// back. So a campaign survives a restart, which is what makes
+    /// `Route::ListCampaigns` a claim about the deployment rather than about this
+    /// process.
+    pub campaigns: crate::campaign::Ledger,
 }
 
 impl Service {
@@ -225,6 +243,10 @@ impl Service {
             // view exists.
             search_snapshot: None,
             search_status: None,
+            campaign_running: None,
+            // Empty rather than absent: a log that names no campaign is a readable
+            // state, and the route says which of the two it is.
+            campaigns: crate::campaign::Ledger::default(),
         }
     }
 
@@ -370,6 +392,9 @@ impl Service {
 
             Route::Archive => self.archive(),
 
+            Route::ListCampaigns => Ok(ApiResponse::ok(self.campaigns(now))),
+            Route::GetCampaign(id) => Ok(ApiResponse::ok(self.campaign(id, now)?)),
+
             Route::ListKillSwitches => Ok(ApiResponse::ok(json!({
                 "live": self.kill.live(),
                 "history": self.kill.all(),
@@ -514,6 +539,84 @@ impl Service {
             }
         })?;
         Ok(ApiResponse::ok(json!(snapshot)))
+    }
+
+    /// The campaigns: what the log says each one did, and which one is running.
+    ///
+    /// **Two claims, kept apart, because they are not the same claim.**
+    /// `campaigns` is a fold of this shard's log and survives a restart;
+    /// `running` is the campaign this node's writer is driving right now, published
+    /// by the writer tick. A single merged object would make "the campaign" mean
+    /// either, and the question the Campaigns view asks — what method is running,
+    /// against what budget and stop policy — is about the second while "is it
+    /// beating its baseline" is about the first.
+    ///
+    /// **`rebuilt` is `true`**, unlike the archive's. The campaign events C7 emits
+    /// carry everything this fold reports — the method, the budget, the stop policy,
+    /// each slice's value and cost — so a restarted node reports the deployment's
+    /// campaigns rather than this process's. That is the difference the archive
+    /// cannot make, and saying it on both routes is what stops a reader carrying the
+    /// archive's caveat over to here.
+    ///
+    /// **`running` is not evidence that `method` was chosen.** `method = "rl"` is
+    /// refused at start-up, because `rl::restore` has no caller and
+    /// `campaign::method_for` is therefore always handed `None`. So the snapshot
+    /// carries `policy_absent` beside the method, and a reader must not take an
+    /// absent policy as a deployment's preference.
+    ///
+    /// **No budget headroom is computed here.** A campaign's spend is the sum of its
+    /// slices' own costs, and its ceiling is what `campaign_started` declared: both
+    /// are served, and the subtraction is the view's. A headroom figure folded here
+    /// would be a derived number with no `n` beside it, and the two inputs disagree
+    /// legitimately — a campaign restarted by the tick spends its budget again.
+    fn campaigns(&self, now: Timestamp) -> Value {
+        json!({
+            "as_of": now,
+            // A projection, and it says which one and over what.
+            "rebuilt": true,
+            "unreadable": self.campaigns.unreadable(),
+            "campaigns": self.campaigns.records(),
+            "running": self.campaign_running,
+            "running_absent": self.campaign_running.as_ref().map_or(
+                Some(
+                    "this node drives no campaign: `[search.campaign]` declares none, so C6 \
+                     runs bare generations and C7 drives nothing",
+                ),
+                |_| None,
+            ),
+        })
+    }
+
+    /// One campaign, by the id a `campaign_started` named it.
+    ///
+    /// A `404` only when **neither** the fold nor the running snapshot knows the id:
+    /// a campaign the writer is driving and has not yet appended an event for is
+    /// served with `campaign: null` and the reason, because "the log holds nothing
+    /// for this yet" and "there is no such campaign" are different answers and the
+    /// first resolves on its own.
+    fn campaign(&self, id: &str, now: Timestamp) -> Result<Value> {
+        // A campaign's id is a hash a config declared, so a path segment that is not
+        // one is a bad request rather than a campaign nothing holds: a `404` there
+        // would tell a caller to go looking for it.
+        let id = parse_hash(id)?;
+        let record = self.campaigns.get(&id);
+        let running = self
+            .campaign_running
+            .as_ref()
+            .filter(|running| running.id == id);
+        if record.is_none() && running.is_none() {
+            return Err(S1Error::not_found("campaign", id.as_str()));
+        }
+        Ok(json!({
+            "as_of": now,
+            "rebuilt": true,
+            "campaign": record,
+            "campaign_absent": record.map_or(
+                Some("this shard's log holds no event for this campaign yet"),
+                |_| None,
+            ),
+            "running": running,
+        }))
     }
 
     fn shard_depths(&self, now: Timestamp) -> Value {
@@ -1218,6 +1321,12 @@ impl Service {
             self.feed.record_line(line);
             self.projections.apply_event(event);
         }
+        // The campaigns, folded through the same call and for the same reason: the
+        // writer reads its own appended batch back and hands it here, so a running
+        // service and a restarted one fold one set of events with one function.
+        // Without this the campaign route could only report the campaign running in
+        // this process, which is a different claim from the campaign's history.
+        self.campaigns = crate::campaign::fold(std::mem::take(&mut self.campaigns), events);
     }
 
     // `appended(shard, seq, draft, actor, now)` used to live here: it built a feed
@@ -2417,6 +2526,259 @@ mod tests {
             "{:?}",
             response.body
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // The campaign routes, at `Service::handle`.
+    // -----------------------------------------------------------------------
+
+    fn campaign_id() -> agent_contracts::types::HashId {
+        agent_contracts::types::HashId::from_sha256([9; 32])
+    }
+
+    fn campaign_event(kind: &str, seq: u64, data: Value) -> Event {
+        Event {
+            id: agent_contracts::types::EventId {
+                shard: "pop-1-0".to_owned(),
+                seq,
+            },
+            shard: "pop-1-0".to_owned(),
+            seq,
+            prev: agent_contracts::types::HashId::from_sha256([0; 32]),
+            ts: 900 + seq as i64,
+            actor: Actor::System("s1".to_owned()),
+            kind: kind.to_owned(),
+            subject: campaign_id(),
+            data,
+            evidence: vec![],
+        }
+    }
+
+    fn a_campaign_in_the_log(service: &mut Service) {
+        let budget = json!({"tokens": 0, "cost": 2.5, "wall_ms": 0, "runs": 0});
+        service.replay(
+            "pop-1-0",
+            &[
+                campaign_event(
+                    "campaign_started",
+                    0,
+                    json!({
+                        "campaign": campaign_id(),
+                        "meta_optimizer": agent_contracts::types::HashId::from_sha256([8; 32]),
+                        "optimizer_template":
+                            agent_contracts::types::HashId::from_sha256([4; 32]),
+                        "budget": budget,
+                        "seeds": [],
+                        "method": "mcmc",
+                        "stop": {
+                            "plateau": {
+                                "metric": "value_function",
+                                "window": 5,
+                                "min_improvement": 0.01,
+                                "consecutive": 2,
+                            },
+                            "confirm_with_real_eval": true,
+                            "hard": {"budget": budget, "max_generations": 2},
+                        },
+                    }),
+                ),
+                campaign_event(
+                    "generation",
+                    1,
+                    json!({
+                        "population": {
+                            "id": "pop-1", "kind": "agent", "level": 2, "shard": "pop-1-0",
+                        },
+                        "gen": 0,
+                        "evaluated": 3,
+                        "committed": 1,
+                        "cost": {"tokens": 10, "cost": 0.25, "wall_ms": 5, "runs": 3},
+                        "value": 0.4,
+                    }),
+                ),
+            ],
+        );
+    }
+
+    /// The Campaigns view asks what is running, against what budget and stop policy,
+    /// and whether it is beating its baseline. Nothing served any of it: `GET
+    /// /campaigns` is the route, and what it answers with is a **fold of the log**,
+    /// so it is the deployment's campaigns and not this process's.
+    #[test]
+    fn the_campaign_route_serves_what_the_log_says_each_campaign_did() {
+        let mut service = service();
+        let empty = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(empty.status, 200, "{:?}", empty.body);
+        assert_eq!(
+            empty.body["campaigns"],
+            json!([]),
+            "a log that names no campaign is a readable state"
+        );
+        assert!(empty.body["running"].is_null());
+        assert!(
+            empty.body["running_absent"]
+                .as_str()
+                .expect("the reason")
+                .contains("[search.campaign]"),
+            "an absent campaign says which section declares one: {:?}",
+            empty.body
+        );
+
+        a_campaign_in_the_log(&mut service);
+        let response = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["as_of"], json!(1_000));
+        assert_eq!(
+            response.body["rebuilt"], true,
+            "unlike the archive's, this projection is rebuilt from the log"
+        );
+        assert_eq!(response.body["unreadable"], json!(0));
+        let row = &response.body["campaigns"][0];
+        assert_eq!(row["id"], json!(campaign_id()));
+        assert_eq!(row["declared"]["method"], "mcmc");
+        assert_eq!(row["declared"]["budget"]["cost"], json!(2.5));
+        assert_eq!(row["declared"]["stop"]["hard"]["max_generations"], json!(2));
+        // The figure travels with its `n`: one slice's value and forty slices' are
+        // different claims (`web/SPEC.md` rule 1).
+        assert_eq!(row["slices"]["n"], json!(1));
+        assert_eq!(row["slices"]["best_value"], json!(0.4));
+        assert_eq!(row["slices"]["spent"]["cost"], json!(0.25));
+        assert_eq!(row["slices"]["advancing"], json!(1));
+        assert!(
+            row["last_stop"].is_null(),
+            "a campaign that has not stopped has no stop, not a stop of nothing"
+        );
+        assert!(
+            row["baseline"].is_null(),
+            "nothing appends `baseline_result` yet, and an absent baseline is not a tie"
+        );
+    }
+
+    /// The running campaign is a second claim and is kept apart from the fold: the
+    /// goal is not in the log at all, and the method it reports is **not** evidence
+    /// that the method was chosen — `rl` is refused at start-up, so the snapshot
+    /// carries why no policy is held.
+    #[test]
+    fn the_running_campaign_is_published_by_the_writer_and_says_it_holds_no_policy() {
+        let mut service = service();
+        a_campaign_in_the_log(&mut service);
+        service.campaign_running = Some(crate::campaign::Running {
+            id: campaign_id(),
+            goal: "a cheaper assistant at no loss of quality".to_owned(),
+            meta_optimizer: agent_contracts::types::HashId::from_sha256([8; 32]),
+            optimizer_template: agent_contracts::types::HashId::from_sha256([4; 32]),
+            method: agent_contracts::campaign::MethodRef::Mcmc,
+            budget: agent_contracts::types::Budget {
+                tokens: 0,
+                cost: 2.5,
+                wall_ms: 0,
+                runs: 0,
+            },
+            stop: Default::default(),
+            populations: vec![],
+            as_of: 950,
+            policy: None,
+            policy_absent: Some(crate::campaign::NO_POLICY),
+            last_result: None,
+        });
+
+        let response = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.body["running"]["id"], json!(campaign_id()));
+        assert_eq!(
+            response.body["running"]["goal"], "a cheaper assistant at no loss of quality",
+            "the goal is on the running campaign and nowhere in the log"
+        );
+        assert_eq!(
+            response.body["running"]["as_of"],
+            json!(950),
+            "the writer's snapshot carries when it was taken, not when it was read"
+        );
+        assert!(response.body["running"]["policy"].is_null());
+        assert!(
+            response.body["running"]["policy_absent"]
+                .as_str()
+                .expect("the reason")
+                .contains("rl::restore"),
+            "an absent policy says why, so `mcmc` is not read as a preference: {:?}",
+            response.body["running"]
+        );
+        assert!(response.body["running_absent"].is_null());
+    }
+
+    /// One campaign, and the two ways it can be unknown. A campaign the writer is
+    /// driving and has appended nothing for yet is served with the reason rather
+    /// than a `404`: that one resolves on its own.
+    #[test]
+    fn a_campaign_the_log_does_not_name_is_not_found_and_a_malformed_id_is_a_bad_request() {
+        let mut service = service();
+        a_campaign_in_the_log(&mut service);
+
+        let found = service.handle(
+            "GET",
+            &format!("/campaigns/{}", campaign_id().as_str()),
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(found.status, 200, "{:?}", found.body);
+        assert_eq!(found.body["campaign"]["slices"]["n"], json!(1));
+        assert!(found.body["campaign_absent"].is_null());
+
+        let other = agent_contracts::types::HashId::from_sha256([1; 32]);
+        let missing = service.handle(
+            "GET",
+            &format!("/campaigns/{}", other.as_str()),
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(missing.status, 404, "{:?}", missing.body);
+        assert_eq!(
+            missing.body["error"]["code"],
+            json!(agent_contracts::types::ErrorCode::BadRequest),
+            "`ErrorCode` has no `not_found`, so the status is what distinguishes it"
+        );
+        assert_eq!(missing.body["error"]["retryable"], false);
+        assert!(
+            missing.body["error"].get("needs").is_none(),
+            "a campaign nobody holds is not a permission problem"
+        );
+
+        let malformed = service.handle(
+            "GET",
+            "/campaigns/not-a-hash",
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(
+            malformed.status, 400,
+            "a path segment that is not a hash is a bad request, not a campaign to go \
+             looking for: {:?}",
+            malformed.body
+        );
+    }
+
+    /// A tokenless read is `401` with the uniform body, and a viewer may perform it:
+    /// the campaign routes are reads like every other.
+    #[test]
+    fn the_campaign_routes_need_a_token_and_no_more_than_a_viewers_role() {
+        let mut service = service();
+        for path in ["/campaigns", "/campaigns/sha256:00"] {
+            let refused = service.handle("GET", path, None, &json!({}), 1_000);
+            assert_eq!(refused.status, 401, "{path}: {:?}", refused.body);
+            assert_eq!(
+                refused.body["error"]["code"],
+                json!(agent_contracts::types::ErrorCode::Unauthorized)
+            );
+            assert_eq!(refused.body["error"]["retryable"], false);
+            assert!(
+                refused.body["error"].get("needs").is_none(),
+                "{path}: a missing token has no role to compare against yet"
+            );
+        }
+        let allowed = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(allowed.status, 200, "{:?}", allowed.body);
     }
 
     #[test]

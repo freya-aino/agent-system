@@ -285,6 +285,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // judgement the approval path refuses to honour, which is what `explain`'s
     // "gated under policy X, in force is Y" line is for.
     let mut search = search;
+    // The campaign this node drives, published before the first tick rather than
+    // after it: the writer tick is five seconds away, and a `GET /campaigns` in
+    // between would read `running: null` on a node whose config declares one — which
+    // is the same sentence as a node that declares none.
+    if let Some(loops) = search.as_ref()
+        && let Some(running) = loops.campaign_snapshot(now_ms())
+    {
+        service.lock().await.campaign_running = Some(running);
+    }
     {
         let bootstrap = search_config.as_ref().map(|c| c.gate_policy.clone());
         if let Some(hash) = policy_named_by_the_log.clone().or(bootstrap) {
@@ -919,6 +928,11 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
         if let Some(snapshot) = loops.archive_snapshot(now) {
             service.search_snapshot = Some(snapshot);
         }
+        // And the campaign, for the same reason the archive is still published: a
+        // finished search is not a campaign that disappeared, and a route that
+        // stopped answering here would make the end of the search look like the
+        // loss of the campaign.
+        service.campaign_running = loops.campaign_snapshot(now);
         return false;
     }
 
@@ -939,6 +953,11 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
         _ => loops.selection_step(shard),
     };
     coordinator.end(shard, which);
+    // What the campaign now stands at, published before the turn's outcome is
+    // examined: a step that failed still changed what the campaign has spent and
+    // what its policy has learned, and a reader asking why it failed needs the
+    // state it failed in rather than the state before it.
+    service.campaign_running = loops.campaign_snapshot(now);
     let produced = match outcome {
         Ok(produced) => produced,
         Err(error) => {

@@ -376,6 +376,70 @@ impl Loops {
         self.method_result.take()
     }
 
+    /// The same result, borrowed, for a caller that reports rather than consumes.
+    ///
+    /// Separate from [`Loops::take_method_result`] because the two have opposite
+    /// obligations: the adoption harness must take it exactly once, and the writer
+    /// publishes it on every tick. A reader that took it would silently empty the
+    /// comparison's input.
+    pub fn method_result(&self) -> Option<&agent_meta_optimizer::baseline::MethodResult> {
+        self.method_result.as_ref()
+    }
+
+    /// The campaign this population runs under, as a value a read handler may hold.
+    ///
+    /// Published into the service by the writer tick, for the same reason
+    /// [`Loops::archive_snapshot`] is: the `Campaign` and the policy it runs under
+    /// live in this task, `Service::handle` is synchronous, and a read that locked
+    /// them would contend with the campaign step for the lock a slice needs.
+    ///
+    /// `None` where `[search.campaign]` declares nothing. This is the **running**
+    /// campaign and not the campaign's history — the history is
+    /// `campaign::Ledger`, folded from the log.
+    pub fn campaign_snapshot(
+        &self,
+        as_of: agent_contracts::types::Timestamp,
+    ) -> Option<crate::campaign::Running> {
+        let campaign = self.campaign.as_ref()?;
+        let policy = self.policy.as_ref().map(|learned| {
+            let (slices, wins) = learned.record();
+            crate::campaign::RunningPolicy {
+                arms: learned.policy().operators.len(),
+                states: learned.policy().visited(),
+                slices,
+                slices_advancing: wins,
+                campaigns: learned.policy().campaigns,
+                campaigns_won: learned.policy().wins,
+                adopted: learned.adopted(),
+            }
+        });
+        Some(crate::campaign::Running {
+            id: campaign.id.clone(),
+            goal: campaign.goal.clone(),
+            meta_optimizer: campaign.meta_optimizer.clone(),
+            optimizer_template: campaign.optimizer_template.clone(),
+            method: campaign.method.clone(),
+            budget: campaign.budget,
+            stop: campaign.stop.clone(),
+            populations: campaign.populations.clone(),
+            as_of,
+            // Why it is absent, where it is: a reader must not take `method: "mcmc"`
+            // beside an absent policy as a method this deployment chose over `rl`.
+            policy_absent: policy.is_none().then_some(crate::campaign::NO_POLICY),
+            policy,
+            last_result: self
+                .method_result()
+                .map(|result| crate::campaign::LastResult {
+                    method: result.method.clone(),
+                    spent: result.spent,
+                    value: result.value,
+                    best: result.best.clone(),
+                    evaluation: result.evaluation.clone(),
+                    price_table: result.price_table.clone(),
+                }),
+        })
+    }
+
     /// Whether C7 drives this population.
     ///
     /// The writer needs the answer *before* it claims a loop: a campaign's slices

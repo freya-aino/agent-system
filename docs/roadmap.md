@@ -879,6 +879,33 @@ running beside a campaign step would be two selections over one population.
 - **`archive_view` has no route.** It is implemented and tested as the read it is,
   and no HTTP handler serves it, so the dashboard still cannot show coverage or the
   occupied cells.
+
+**Closed: the campaign is a route, and it is a fold of the log.** `GET /campaigns`
+and `GET /campaigns/{id}` serve two claims, kept apart because they are not the
+same claim. `campaign::fold` is the history — every `campaign_started`,
+`campaign_stopped`, slice and `baseline_result` this shard's log holds, folded
+through `Service::replay`, which is the one call the start-up page fold and the
+writer's read-back of its own batch both go through. So a campaign survives a
+restart, and `rebuilt` is `true` here where the archive's is `false`. And
+`campaign_running`, published by the writer tick, is the campaign this node drives
+now: the `Campaign` and the policy it runs under live in the `Loops` inside that
+task, and a synchronous read that locked them would contend with the campaign step
+for the lock a slice needs — the same seam as `search_snapshot` and
+`search_status`.
+
+Two things the fold had to get right to be worth having. A **slice rides on the
+`generation` kind** (C7's `MetaEvent::SliceRun` is a fact about a campaign and
+`generation` is the kind indexed by population), and the only field that tells it
+from C6's own generation is `value`, which `GenerationEvent` has none of — a fold
+that counted every `generation` would report a bare search's generations as a
+campaign's spend. And `budget_exhausted` is folded **only in the campaign scope**:
+the writer appends the same kind for a refused job reservation, whose `ref` is a
+ledger account's name, and folding that in would mint a campaign out of a budget
+refusal.
+
+`method = "rl"` is still refused at start-up, so the running snapshot carries
+`policy_absent` beside its method: a reader must not take `method: "mcmc"` beside
+an absent policy as a method this deployment chose over `rl`.
 - **A campaign step runs the whole campaign in one claim** — every slice, every
   generation — holding the service lock for the duration. Splitting it across ticks
   is the same decision already recorded for dispatching selection's evaluations to
