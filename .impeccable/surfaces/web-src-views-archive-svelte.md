@@ -20,8 +20,18 @@ controls throughout (selects, tabs, sortable tables, buttons). A real type scale
 tabular numerals everywhere. Colour does three jobs and no others — state
 (red/amber/green), a single accent for selection and primary action, and a data ramp
 confined to *occupied* cells. Unreached ground is outside the ramp entirely: an
-outlined empty cell, never a dark value. Thin evidence carries a redundant non-hue
-channel so it survives a 6px cell.
+outlined empty cell, never a dark value. **The same rule holds for state colour, and
+not only for the data ramp: absence is outside the state scale, never a fourth state
+colour.** A gate nothing has run, a scope nothing has measured and a cap that does
+not exist are absences, not verdicts, and a fourth hue on red/amber/green would read
+as a verdict — which is the same mistake as a single sequential ramp where an
+unreached cell and a bad one are the same pixel. They take `--fg-3` with a redundant
+non-hue channel, as thin evidence does. Added after the gate table and the
+kill-switch scope picker both needed it; both render it and both assert it.
+
+Thin evidence carries a redundant non-hue channel so it survives a 6px cell. At
+`var(--t-sm)` tabular numerals that channel cannot be a hue on a two-digit figure —
+it vanishes across six rows — so on a dense table it is the word "thin".
 
 **STORY.** An operator arrives asking what the search has covered and what it is
 ignoring, reads coverage and its denominator in one glance, finds a region of
