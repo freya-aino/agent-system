@@ -3,13 +3,13 @@
     {
       "blocked_by": null,
       "cap": {
-        "cost": 250.0,
-        "runs": 5000,
-        "tokens": 20000000,
-        "wall_ms": 86400000
+        "cost": 40.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
       },
       "chain": [
-        "b-web"
+        "b-cost-only"
       ],
       "committed": {
         "cost": 0.0,
@@ -19,12 +19,12 @@
       },
       "dispatchable": true,
       "headroom": {
-        "cost": 250.0,
-        "runs": 5000,
-        "tokens": 20000000,
-        "wall_ms": 86400000
+        "cost": 40.0,
+        "runs": null,
+        "tokens": null,
+        "wall_ms": null
       },
-      "id": "b-web",
+      "id": "b-cost-only",
       "parent": null,
       "reserved": {
         "cost": 0.0,
@@ -39,6 +39,220 @@
         "tokens": 0,
         "wall_ms": 0
       },
+      "soft_cap": null,
+      "soft_cap_crossed": false,
+      "soft_headroom": null,
+      "state": "open",
+      "subject": null,
+      "window": {
+        "from": null,
+        "to": 1700000009000,
+        "window_ms": null
+      }
+    },
+    {
+      "blocked_by": "b-overrun",
+      "cap": {
+        "cost": 10.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "chain": [
+        "b-held",
+        "b-overrun",
+        "b-web"
+      ],
+      "committed": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "dispatchable": false,
+      "headroom": {
+        "cost": 10.0,
+        "runs": null,
+        "tokens": null,
+        "wall_ms": null
+      },
+      "id": "b-held",
+      "parent": "b-overrun",
+      "reserved": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "scope": "experiment",
+      "settled": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "soft_cap": null,
+      "soft_cap_crossed": false,
+      "soft_headroom": null,
+      "state": "open",
+      "subject": null,
+      "window": {
+        "from": null,
+        "to": 1700000009000,
+        "window_ms": null
+      }
+    },
+    {
+      "blocked_by": null,
+      "cap": {
+        "cost": 25.0,
+        "runs": 400,
+        "tokens": 4000000,
+        "wall_ms": 3600000
+      },
+      "chain": [
+        "b-lineage",
+        "b-web"
+      ],
+      "committed": {
+        "cost": 3.0,
+        "runs": 1,
+        "tokens": 150000,
+        "wall_ms": 60000
+      },
+      "dispatchable": true,
+      "headroom": {
+        "cost": 22.0,
+        "runs": 399,
+        "tokens": 3850000,
+        "wall_ms": 3540000
+      },
+      "id": "b-lineage",
+      "parent": "b-web",
+      "reserved": {
+        "cost": 3.0,
+        "runs": 1,
+        "tokens": 150000,
+        "wall_ms": 60000
+      },
+      "scope": "experiment",
+      "settled": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "soft_cap": {
+        "cost": 2.0,
+        "runs": 200,
+        "tokens": 2000000,
+        "wall_ms": 3600000
+      },
+      "soft_cap_crossed": true,
+      "soft_headroom": {
+        "cost": -1.0,
+        "runs": 199,
+        "tokens": 1850000,
+        "wall_ms": 3540000
+      },
+      "state": "open",
+      "subject": null,
+      "window": {
+        "from": 1699996409000,
+        "to": 1700000009000,
+        "window_ms": 3600000
+      }
+    },
+    {
+      "blocked_by": "b-overrun",
+      "cap": {
+        "cost": 1.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "chain": [
+        "b-overrun",
+        "b-web"
+      ],
+      "committed": {
+        "cost": 1.5,
+        "runs": 1,
+        "tokens": 90000,
+        "wall_ms": 42000
+      },
+      "dispatchable": false,
+      "headroom": {
+        "cost": -0.5,
+        "runs": null,
+        "tokens": null,
+        "wall_ms": null
+      },
+      "id": "b-overrun",
+      "parent": "b-web",
+      "reserved": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "scope": "experiment",
+      "settled": {
+        "cost": 1.5,
+        "runs": 1,
+        "tokens": 90000,
+        "wall_ms": 42000
+      },
+      "soft_cap": null,
+      "soft_cap_crossed": false,
+      "soft_headroom": null,
+      "state": "exhausted",
+      "subject": null,
+      "window": {
+        "from": null,
+        "to": 1700000009000,
+        "window_ms": null
+      }
+    },
+    {
+      "blocked_by": null,
+      "cap": {
+        "cost": 250.0,
+        "runs": 5000,
+        "tokens": 20000000,
+        "wall_ms": 86400000
+      },
+      "chain": [
+        "b-web"
+      ],
+      "committed": {
+        "cost": 4.5,
+        "runs": 2,
+        "tokens": 240000,
+        "wall_ms": 102000
+      },
+      "dispatchable": true,
+      "headroom": {
+        "cost": 245.5,
+        "runs": 4998,
+        "tokens": 19760000,
+        "wall_ms": 86298000
+      },
+      "id": "b-web",
+      "parent": null,
+      "reserved": {
+        "cost": 3.0,
+        "runs": 1,
+        "tokens": 150000,
+        "wall_ms": 60000
+      },
+      "scope": "global",
+      "settled": {
+        "cost": 1.5,
+        "runs": 1,
+        "tokens": 90000,
+        "wall_ms": 42000
+      },
       "soft_cap": {
         "cost": 200.0,
         "runs": 4000,
@@ -47,10 +261,10 @@
       },
       "soft_cap_crossed": false,
       "soft_headroom": {
-        "cost": 200.0,
-        "runs": 4000,
-        "tokens": 16000000,
-        "wall_ms": 86400000
+        "cost": 195.5,
+        "runs": 3998,
+        "tokens": 15760000,
+        "wall_ms": 86298000
       },
       "state": "open",
       "subject": null,
@@ -61,7 +275,34 @@
       }
     }
   ],
-  "alerts": [],
+  "alerts": [
+    "b-lineage"
+  ],
   "as_of": 1700000009000,
-  "entries": []
+  "entries": [
+    {
+      "budget_id": "b-overrun",
+      "job_id": "job-overran",
+      "run_id": "run-overran",
+      "spent": {
+        "cost": 1.5,
+        "runs": 1,
+        "tokens": 90000,
+        "wall_ms": 42000
+      },
+      "ts": 1700000006700
+    },
+    {
+      "budget_id": "b-web",
+      "job_id": "job-overran",
+      "run_id": "run-overran",
+      "spent": {
+        "cost": 1.5,
+        "runs": 1,
+        "tokens": 90000,
+        "wall_ms": 42000
+      },
+      "ts": 1700000006700
+    }
+  ]
 }
