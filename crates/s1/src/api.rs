@@ -50,6 +50,15 @@ pub enum Route {
     QueryEvents,
     /// The SSE variant of the same query.
     SubscribeEvents,
+    /// The same query, answered by the store instead of the window.
+    ///
+    /// **A route of its own and not a flag on [`Route::QueryEvents`]**, because the
+    /// two have different latency and different pagination: the window pages on the
+    /// feed's monotonic cursor and this pages on an opaque cursor C4 issued inside
+    /// one shard. A flag would make one documented path mean two things, and the
+    /// sentence `/events` carries — that it is a window — would be true of half the
+    /// requests to it. Served outside the dispatcher, like [`Route::Rl`].
+    EventsHistory,
     /// The QD archive's coverage and the cell each elite holds.
     ///
     /// One segment and all of it lowercase, because `routes()` is the published
@@ -57,6 +66,22 @@ pub enum Route {
     /// to three lowercase segments out of this file's own string literals. The
     /// path literal is written here and nowhere else.
     Archive,
+    /// The campaigns this shard's log names, and the one the writer is driving.
+    ///
+    /// One lowercase segment, under the same rule as [`Route::Archive`]: the path
+    /// literal is written here and nowhere else, because
+    /// `the_document_covers_exactly_the_routes_the_router_serves` harvests this
+    /// file's own string literals to enumerate the router.
+    ListCampaigns,
+    GetCampaign(String),
+    /// The RL policy this shard's log names: the checkpoint, verified against the
+    /// hash that named it, and whether this node runs under one.
+    ///
+    /// **Served outside the dispatcher**, like [`Route::GetUnit`]: the fold yields a
+    /// hash and the bytes behind it are a store read, the store is async and a
+    /// handler is not. Admitted through `Service::admit_read`, so being served there
+    /// is a statement about who holds the store and not about who may read.
+    Rl,
     ListKillSwitches,
     EngageKillSwitch,
     ReleaseKillSwitch(String),
@@ -114,8 +139,14 @@ impl Route {
 
             ("GET", ["events"]) => Route::QueryEvents,
             ("GET", ["events", "subscribe"]) => Route::SubscribeEvents,
+            ("GET", ["events", "history"]) => Route::EventsHistory,
 
             ("GET", ["archive"]) => Route::Archive,
+
+            ("GET", ["campaigns"]) => Route::ListCampaigns,
+            ("GET", ["campaigns", id]) => Route::GetCampaign((*id).to_owned()),
+
+            ("GET", ["rl"]) => Route::Rl,
 
             ("GET", ["killswitch"]) => Route::ListKillSwitches,
             ("POST", ["killswitch"]) => Route::EngageKillSwitch,
@@ -151,7 +182,11 @@ impl Route {
             | Route::GetPolicy
             | Route::QueryEvents
             | Route::SubscribeEvents
+            | Route::EventsHistory
             | Route::Archive
+            | Route::ListCampaigns
+            | Route::GetCampaign(_)
+            | Route::Rl
             | Route::ListKillSwitches
             | Route::Asset(_)
             | Route::Me
@@ -398,7 +433,11 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("post", "/policy", Route::PutPolicy),
         ("get", "/events", Route::QueryEvents),
         ("get", "/events/subscribe", Route::SubscribeEvents),
+        ("get", "/events/history", Route::EventsHistory),
         ("get", "/archive", Route::Archive),
+        ("get", "/campaigns", Route::ListCampaigns),
+        ("get", "/campaigns/{id}", Route::GetCampaign(String::new())),
+        ("get", "/rl", Route::Rl),
         ("get", "/killswitch", Route::ListKillSwitches),
         ("post", "/killswitch", Route::EngageKillSwitch),
         (
@@ -582,6 +621,106 @@ mod tests {
         let admitted = admit(&Route::Archive, Some(&human(Role::Viewer)), &json!({})).unwrap();
         assert_eq!(admitted.idempotency_key, None, "a read carries no key");
         assert!(admitted.actor.is_some(), "every call is attributed");
+    }
+
+    /// The Campaigns view in `web/SPEC.md` asks what the meta-optimizer is
+    /// spending, under which method, and whether it is beating its baseline — and
+    /// nothing served any of it. Both routes are reads: C7's campaign is driven by
+    /// the writer under the shard's fence, never by a caller, so there is no method
+    /// on this path that changes one.
+    #[test]
+    fn the_campaign_routes_are_reads_a_viewer_may_perform_and_no_caller_drives_a_campaign() {
+        assert_eq!(Route::parse("GET", "/campaigns"), Route::ListCampaigns);
+        assert_eq!(
+            Route::parse("GET", "/campaigns/sha256:aa"),
+            Route::GetCampaign("sha256:aa".into())
+        );
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/campaigns"),
+                Route::NotFound,
+                "{method} /campaigns: a campaign is the writer's to run, not a caller's"
+            );
+        }
+        for route in [Route::ListCampaigns, Route::GetCampaign("c".into())] {
+            assert_eq!(route.action(), Action::Read);
+            assert!(!route.mutating(), "{route:?}");
+            assert!(!route.public(), "{route:?}");
+            let err = admit(&route, None, &json!({})).unwrap_err();
+            assert_eq!(err.status(), 401, "{route:?}");
+            let admitted = admit(&route, Some(&human(Role::Viewer)), &json!({})).unwrap();
+            assert_eq!(admitted.idempotency_key, None, "a read carries no key");
+            assert!(admitted.actor.is_some(), "every call is attributed");
+        }
+    }
+
+    /// The policy route is a read, and `POST /rl` is nothing: a policy is trained by
+    /// a campaign under the shard's fence and checkpointed by the writer, so there is
+    /// no method here that sets one.
+    #[test]
+    fn the_policy_route_is_a_read_and_no_caller_sets_a_policy() {
+        assert_eq!(Route::parse("GET", "/rl"), Route::Rl);
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/rl"),
+                Route::NotFound,
+                "{method} /rl: a policy is what a campaign learned, not a value to set"
+            );
+        }
+        assert_eq!(Route::Rl.action(), Action::Read);
+        assert!(!Route::Rl.mutating());
+        assert!(
+            !Route::Rl.public(),
+            "a read served outside the dispatcher is still a read that needs a token"
+        );
+        assert_eq!(
+            admit(&Route::Rl, None, &json!({})).unwrap_err().status(),
+            401
+        );
+        assert!(admit(&Route::Rl, Some(&human(Role::Viewer)), &json!({})).is_ok());
+    }
+
+    /// The deeper query is its own path, not a flag. `/events` says it is a window
+    /// and this one is not, so one path cannot carry both claims — and the two page
+    /// on cursors that cannot continue each other.
+    #[test]
+    fn the_event_history_is_a_route_beside_the_window_and_not_a_flag_on_it() {
+        assert_eq!(Route::parse("GET", "/events/history"), Route::EventsHistory);
+        assert_eq!(
+            Route::parse("GET", "/events/history?kind=committed&limit=10"),
+            Route::EventsHistory,
+            "the query string is not part of the route"
+        );
+        assert_eq!(
+            Route::parse("GET", "/events"),
+            Route::QueryEvents,
+            "and the window is still its own route, with its own latency"
+        );
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/events/history"),
+                Route::NotFound,
+                "{method} /events/history: the log is append-only and this is a read"
+            );
+        }
+        assert_eq!(Route::EventsHistory.action(), Action::Read);
+        assert!(!Route::EventsHistory.mutating());
+        assert!(!Route::EventsHistory.public());
+        assert_eq!(
+            admit(&Route::EventsHistory, None, &json!({}))
+                .unwrap_err()
+                .status(),
+            401,
+            "being served outside the dispatcher says who holds the store, not who may read"
+        );
+        assert!(
+            admit(
+                &Route::EventsHistory,
+                Some(&human(Role::Viewer)),
+                &json!({})
+            )
+            .is_ok()
+        );
     }
 
     #[test]

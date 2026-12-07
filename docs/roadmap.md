@@ -604,6 +604,30 @@ that followed it would refuse the campaign it was told to run. Only a campaign t
 actually ran under the policy checkpoints it, so an MCMC campaign writes no object
 and no event saying nothing new.
 
+**Closed: the policy the log names is a route.** `GET /rl` folds the shard's log for
+the last `rl_policy_checkpoint`, fetches those bytes and re-derives the id against
+the hash that named them, and serves the counters — arms, visited states, slices and
+slices advancing, campaigns and campaigns won, and `Policy::adopted`. The weights
+stay in the object; the question a reader asks is whether the policy has earned the
+right to replace the bandit, and that is each figure beside the count it is out of.
+
+The two refusals are the route's point rather than noise it smooths away. **No
+checkpoint is `checkpoint: null`** with `checkpoint_absent` saying which absence it
+is, never a zeroed policy — the `rl` refusal is only honest if nothing substitutes a
+uniform policy for a trained one, a read route included. **A checkpoint that does
+not verify is an error**: bytes the store does not hold, bytes that do not parse, a
+policy that fails `validate`, or bytes that re-encode to another hash all come back
+as the uniform refusal body. A log naming a policy whose bytes are not that policy is
+a broken deployment, and serving it as "no policy yet" would hide it behind a state
+that resolves on its own.
+
+`restored` is a **separate field from `checkpoint`, and it is `false`** on every node
+this binary runs: one field for "the log holds a trained policy" and one for "this
+node runs under it", so nothing lets a reader infer the second from the first. The
+paged fold `restore` did inline is now `rl::current`, shared with the route, so
+"which checkpoint is current" has one definition rather than two that a page boundary
+could separate.
+
 **Still open: `rl` is not reachable from a binary**, and the reason is one missing
 call rather than a missing feature. `[search.campaign]` now drives a campaign from
 the tick, and `agent-s1 --config` with `method = "rl"` **refuses to start**, naming
@@ -879,6 +903,33 @@ running beside a campaign step would be two selections over one population.
 - **`archive_view` has no route.** It is implemented and tested as the read it is,
   and no HTTP handler serves it, so the dashboard still cannot show coverage or the
   occupied cells.
+
+**Closed: the campaign is a route, and it is a fold of the log.** `GET /campaigns`
+and `GET /campaigns/{id}` serve two claims, kept apart because they are not the
+same claim. `campaign::fold` is the history — every `campaign_started`,
+`campaign_stopped`, slice and `baseline_result` this shard's log holds, folded
+through `Service::replay`, which is the one call the start-up page fold and the
+writer's read-back of its own batch both go through. So a campaign survives a
+restart, and `rebuilt` is `true` here where the archive's is `false`. And
+`campaign_running`, published by the writer tick, is the campaign this node drives
+now: the `Campaign` and the policy it runs under live in the `Loops` inside that
+task, and a synchronous read that locked them would contend with the campaign step
+for the lock a slice needs — the same seam as `search_snapshot` and
+`search_status`.
+
+Two things the fold had to get right to be worth having. A **slice rides on the
+`generation` kind** (C7's `MetaEvent::SliceRun` is a fact about a campaign and
+`generation` is the kind indexed by population), and the only field that tells it
+from C6's own generation is `value`, which `GenerationEvent` has none of — a fold
+that counted every `generation` would report a bare search's generations as a
+campaign's spend. And `budget_exhausted` is folded **only in the campaign scope**:
+the writer appends the same kind for a refused job reservation, whose `ref` is a
+ledger account's name, and folding that in would mint a campaign out of a budget
+refusal.
+
+`method = "rl"` is still refused at start-up, so the running snapshot carries
+`policy_absent` beside its method: a reader must not take `method: "mcmc"` beside
+an absent policy as a method this deployment chose over `rl`.
 - **A campaign step runs the whole campaign in one claim** — every slice, every
   generation — holding the service lock for the duration. Splitting it across ticks
   is the same decision already recorded for dispatching selection's evaluations to
@@ -1020,6 +1071,29 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   route table, token table and roles rather than a second copy of those rules.
   Verified by hand against an imported seed set: a candidate's lineage root is the
   seed it descends from, one hop up.
+- **Closed: `GET /events/history` answers the query the window cannot.**
+  `feed::WINDOW` is 1000 events, and once the feed reported `unhonoured` there was no
+  route to take the deeper question to — `service.rs` said "a filter this window
+  cannot honour is a query for the store" and nothing acted on it, so Audit could
+  only ever show the window. The route is `Store::query` over the shard's own
+  indexes, paged on the opaque cursor C4 issues, in an `Order`.
+
+  **A separate route rather than a flag on `/events`, and that is a decision for the
+  client.** The window is a `VecDeque` read under a lock the API already holds; this
+  is an index scan plus a store read per surviving event. The window pages on the
+  feed's monotonic `since`, which spans shards and is one process's numbering; the
+  store pages on its own cursor inside one shard. And `/events` says it is a window —
+  `lagged`, `oldest`, `WINDOW` — which rule 4 asks of every bounded window, and a
+  flag would make that sentence true of half the requests to one path.
+
+  **The filter grammar is `feed::filter_from_query` unchanged**, so a saved Audit
+  query means the same thing on both routes: the store evaluates the same predicates
+  through `matches_data_predicate`, which is the function the window already calls,
+  and its actor strings come from the same `From<Actor> for String` a `Line` uses.
+  Two keys the reuse exposed are reported rather than swallowed: `since` is the
+  window's cursor and nothing here, and an unrecognised `order` is named instead of
+  becoming a direction nobody asked for. `head` is the shard's log head, which is how
+  a reader sees the answer is not a window.
 - **`POST /deployments/{root}/drain` can never succeed** — routed, authorized,
   tested as mutating, handler returns 503.
 - **Closed: the OpenAPI document covers exactly the routes the router serves.** The

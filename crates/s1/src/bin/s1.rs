@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent_contracts::store::Zone;
+use agent_contracts::types::ShardId;
 use agent_s1::api::Route;
 use agent_s1::assets;
 use agent_s1::auth::Role;
@@ -285,6 +286,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // judgement the approval path refuses to honour, which is what `explain`'s
     // "gated under policy X, in force is Y" line is for.
     let mut search = search;
+    // The campaign this node drives, published before the first tick rather than
+    // after it: the writer tick is five seconds away, and a `GET /campaigns` in
+    // between would read `running: null` on a node whose config declares one — which
+    // is the same sentence as a node that declares none.
+    if let Some(loops) = search.as_ref()
+        && let Some(running) = loops.campaign_snapshot(now_ms())
+    {
+        service.lock().await.campaign_running = Some(running);
+    }
     {
         let bootstrap = search_config.as_ref().map(|c| c.gate_policy.clone());
         if let Some(hash) = policy_named_by_the_log.clone().or(bootstrap) {
@@ -573,20 +583,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind(&bind).await?;
     eprintln!("s1: listening on {bind}");
+    let serving_shard_name: Arc<ShardId> = Arc::new(shard.clone());
     loop {
         let (stream, _) = listener.accept().await?;
         let io = TokioIo::new(stream);
         let service = Arc::clone(&service);
         let web_root = web_root.clone();
         let serving_store = Arc::clone(&store);
+        // The shard this node writes. The store-served reads are per shard — C4's
+        // `query` scans one shard's indexes and pages on a cursor inside it — so the
+        // name has to reach the handler rather than being guessed from a parameter a
+        // caller might not send.
+        let serving_shard = Arc::clone(&serving_shard_name);
         tokio::spawn(async move {
             let handler = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let service = Arc::clone(&service);
                 let web_root = web_root.clone();
                 let store = Arc::clone(&serving_store);
+                let shard = Arc::clone(&serving_shard);
                 async move {
                     Ok::<_, std::convert::Infallible>(
-                        serve(service, store, web_root, request).await,
+                        serve(service, store, shard, web_root, request).await,
                     )
                 }
             });
@@ -600,6 +617,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn serve(
     service: Arc<Mutex<Service>>,
     store: Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    shard: Arc<ShardId>,
     web_root: Option<std::path::PathBuf>,
     request: Request<hyper::body::Incoming>,
 ) -> Response<Full<Bytes>> {
@@ -652,6 +670,68 @@ async fn serve(
             _ => unit_of(&store, root).await,
         };
         return match answered {
+            Ok(body) => json(StatusCode::OK, &body),
+            Err(error) => json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            ),
+        };
+    }
+
+    // The policy this shard's log names, out of the log and the store.
+    //
+    // Here rather than in the dispatcher for the two reasons the reads above are:
+    // the fold is a paged log read and the bytes behind the hash are a store read,
+    // both async. And for a third that is this route's own — the checkpoint's bytes
+    // are re-hashed against the id the log named, and a verification a synchronous
+    // handler could not perform would have to be reported as an absence, which is
+    // the one answer a policy that does not verify must not get.
+    if route == Route::Rl {
+        let now = now_ms();
+        if let Err(error) = service
+            .lock()
+            .await
+            .admit_read(&route, token.as_deref(), now)
+        {
+            return json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            );
+        }
+        let log = StoreLog::new(Arc::clone(&store));
+        return match agent_s1::rl::state(&log, &shard, now).await {
+            Ok(state) => json(
+                StatusCode::OK,
+                &serde_json::to_value(&state).unwrap_or_default(),
+            ),
+            Err(error) => json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            ),
+        };
+    }
+
+    // The deeper event query, out of C4's own indexes.
+    //
+    // `crates/s1/src/service.rs` says what to do when the feed reports a filter it
+    // cannot honour — "a filter this window cannot honour is a query for the store"
+    // — and until this route existed there was nowhere to do it, so Audit could only
+    // ever show the last `feed::WINDOW` events. Served here because `Store::query`
+    // is async and because the shard it scans is this node's, not a parameter.
+    if route == Route::EventsHistory {
+        let now = now_ms();
+        if let Err(error) = service
+            .lock()
+            .await
+            .admit_read(&route, token.as_deref(), now)
+        {
+            return json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            );
+        }
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        return match agent_s1::feed::history(&store, &shard, query, now).await {
             Ok(body) => json(StatusCode::OK, &body),
             Err(error) => json(
                 status_of(&error),
@@ -919,6 +999,11 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
         if let Some(snapshot) = loops.archive_snapshot(now) {
             service.search_snapshot = Some(snapshot);
         }
+        // And the campaign, for the same reason the archive is still published: a
+        // finished search is not a campaign that disappeared, and a route that
+        // stopped answering here would make the end of the search look like the
+        // loss of the campaign.
+        service.campaign_running = loops.campaign_snapshot(now);
         return false;
     }
 
@@ -939,6 +1024,11 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
         _ => loops.selection_step(shard),
     };
     coordinator.end(shard, which);
+    // What the campaign now stands at, published before the turn's outcome is
+    // examined: a step that failed still changed what the campaign has spent and
+    // what its policy has learned, and a reader asking why it failed needs the
+    // state it failed in rather than the state before it.
+    service.campaign_running = loops.campaign_snapshot(now);
     let produced = match outcome {
         Ok(produced) => produced,
         Err(error) => {

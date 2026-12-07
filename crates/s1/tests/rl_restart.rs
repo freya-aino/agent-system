@@ -222,6 +222,121 @@ async fn a_trained_policy_survives_a_restart_because_the_log_names_its_checkpoin
     );
 }
 
+/// What `GET /rl` serves, and the two refusals it must keep apart.
+///
+/// The route exists because `fold_checkpoint`, `load` and the paged fold were all
+/// here and none of them was reachable: the only way to answer "has this deployment
+/// trained a policy" was to read the log by hand. What has to hold is that the
+/// absence and the failure stay different answers — an absent checkpoint is `null`
+/// and never a zeroed policy, and bytes that do not hash to the id that named them
+/// are an error and never an absence. A route that flattened the second into the
+/// first would hide a broken deployment behind a state that resolves on its own.
+#[tokio::test]
+async fn the_policy_state_is_null_for_an_untrained_population_and_an_error_for_a_broken_one() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let shard: ShardId = SHARD.to_owned();
+    let store = store_at(dir.path());
+    let fence = store
+        .lease(Zone::Inbound, &shard, 30_000)
+        .await
+        .expect("the lease");
+    let log = StoreLog::new(Arc::clone(&store));
+
+    // Nothing has trained a policy here.
+    let empty = agent_s1::rl::state(&log, &shard, 1_000)
+        .await
+        .expect("an empty log is an answer, not a failure");
+    assert_eq!(empty.shard, shard);
+    assert_eq!(empty.as_of, 1_000, "a fold is only ever as of a moment");
+    assert!(
+        empty.checkpoint.is_none(),
+        "no checkpoint is an absence, never a policy of zeroes"
+    );
+    assert!(
+        empty
+            .checkpoint_absent
+            .expect("the reason")
+            .contains("rl_policy_checkpoint"),
+        "and it names what the log does not hold: {empty:?}"
+    );
+    assert!(
+        !empty.restored,
+        "and this node runs under no restored policy either"
+    );
+    assert!(empty.restored_absent.is_some());
+
+    // A trained one, persisted the way the writer persists it.
+    let learned = trained();
+    let checkpoint = learned.checkpoint();
+    let id = agent_s1::rl::put(&store, &checkpoint)
+        .await
+        .expect("the checkpoint lands");
+    {
+        let mut writer = Writer::new(shard.clone(), "s1-a");
+        let mut log = StoreLog::new(Arc::clone(&store));
+        writer
+            .append(
+                &[
+                    agent_s1::rl::checkpoint_draft(&campaign(MethodRef::Rl).id, &checkpoint)
+                        .expect("the draft"),
+                ],
+                &mut log,
+                &fence,
+            )
+            .await
+            .expect("the append");
+    }
+    let trained_state = agent_s1::rl::state(&log, &shard, 2_000)
+        .await
+        .expect("the log names a checkpoint the store holds");
+    let summary = trained_state.checkpoint.expect("the summary");
+    assert_eq!(
+        summary.id, id,
+        "the id is the address the bytes were fetched from and re-derived against"
+    );
+    assert_eq!(summary.arms.len(), ARMS.len());
+    assert_eq!(summary.slices, learned.record().0);
+    assert_eq!(
+        summary.slices_advancing,
+        learned.record().1,
+        "the sign test's input travels with the weights or the record is untested"
+    );
+    assert_eq!(summary.adopted, learned.adopted());
+    assert!(trained_state.checkpoint_absent.is_none());
+    assert!(
+        !trained_state.restored,
+        "a checkpoint in the log is not a policy this node chose under: `rl::restore` \
+         has no caller, so the two must stay separate fields"
+    );
+
+    // And a later checkpoint the store does not hold: an error, not the earlier
+    // policy and not an absence.
+    {
+        let mut writer = Writer::new(shard.clone(), "s1-a");
+        let mut log = StoreLog::new(Arc::clone(&store));
+        writer
+            .append(
+                &[agent_obs::sink::Draft {
+                    kind: agent_s1::rl::CHECKPOINT_KIND,
+                    subject: HashId::from_sha256([0x11; 32]),
+                    data: serde_json::json!({"campaign": "none"}),
+                    evidence: vec![],
+                }],
+                &mut log,
+                &fence,
+            )
+            .await
+            .expect("the append");
+    }
+    let error = agent_s1::rl::state(&log, &shard, 3_000)
+        .await
+        .expect_err("a checkpoint the store does not hold is a refusal");
+    assert!(
+        error.status() >= 400,
+        "and it reaches a caller as a refusal with a status: {error}"
+    );
+}
+
 /// A log that names no checkpoint restores nothing — and `rl` is then refused,
 /// rather than running a fresh uniform policy under the name of a trained one.
 #[tokio::test]
