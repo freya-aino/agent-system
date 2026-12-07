@@ -69,7 +69,8 @@ fold of the log, as of …" line on the views still reading through `Fetch.svelt
 the only place that knows when a load returned, and it does not pass the moment to
 its slot. Archive, Overview, Promotions and the three per-subject views read through
 `stores/resource.js` instead, and are held to that line as passing tests rather than
-recorded ones; the port off `Fetch.svelte` is what the rest are waiting on.
+recorded ones — `projection.spec.js` marks those rows `folds`; the port off
+`Fetch.svelte` is what the rest are waiting on.
 
 Two reads have no golden file and cannot have one yet: `/lineages/{root}` and
 `/units/{hash}` are served by the HTTP layer out of C4 rather than by

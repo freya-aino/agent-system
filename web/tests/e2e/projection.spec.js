@@ -12,12 +12,16 @@
 import { expect, test } from '@playwright/test'
 import { fixture, mockS1, openView, openFeed } from '../support/s1.js'
 
-// Every panel a view renders, with the heading that identifies it.
+// Every panel a view renders, with the heading that identifies it. `folds` marks
+// the ones whose view reads through `stores/resource.js` and renders
+// `lib/components/Projection.svelte`; the rest are still on `Fetch.svelte`, the one
+// place that knows when a load returned and does not pass the moment to its slot.
 const PANELS = [
   { view: 'served', heading: 'Served surface' },
   { view: 'members', heading: 'Serving' },
   { view: 'members', heading: 'Internal cohort' },
-  { view: 'promotions', heading: 'Promotion queue' },
+  { view: 'promotions', heading: 'Promotion queue', folds: true },
+  { view: `/promotions/${fixture('promotion').proposal}`, heading: 'Promotion', folds: true },
   { view: 'allocation', heading: 'In force' },
   { view: 'capacity', heading: 'Capacity and latency' },
   { view: 'experiments', heading: 'Queue' },
@@ -25,20 +29,18 @@ const PANELS = [
 ]
 
 for (const panel of PANELS) {
-  test.fixme(
+  ;(panel.folds ? test : test.fixme)(
     `the ${panel.view} · ${panel.heading} panel says it is a fold of the log and when it was read`,
     async ({ page }) => {
-      // Missing: no view renders the read model's age.
-      // `lib/components/Projection.svelte` says exactly this sentence and takes a
-      // `loadedAt`; no view imports it, and `Fetch.svelte` — the only place that
-      // knows when a load returned — does not pass the moment to its slot.
       await mockS1(page)
       await openView(page, panel.view)
       const section = page
         .locator('main section, main')
         .filter({ hasText: panel.heading })
         .first()
-      await expect(section).toContainText(/a fold of the log, as of /)
+      // The wording `Projection.svelte` renders. The clause order is the
+      // component's: what the fold is of, then when it was read.
+      await expect(section).toContainText(/a fold of .*· as of /)
     },
   )
 }
