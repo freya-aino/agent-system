@@ -1051,6 +1051,24 @@ impl Service {
         let diff = crate::policy::diff(self.policy_in_force.as_ref(), &draft);
         self.policy_draft = Some(draft);
         self.policy_in_force = Some(policy.clone());
+        // The audit record. Issuing a policy decided what every instance will serve
+        // and appended nothing, so "who issued which version" was answerable only
+        // from the policy currently in force — which the next issuance overwrites,
+        // and which a restart reads back from nowhere. The event names the actor,
+        // the version, the policy id and the key that signed it; the signature and
+        // the policy body stay out, because S2 pulls the policy and a copy here
+        // would be a second source of truth for what is in force.
+        self.outbox.push(Draft {
+            kind: "policy_issued",
+            subject: policy.policy_id.clone(),
+            data: json!({
+                "policy": policy.policy_id,
+                "version": policy.version,
+                "actor": actor_name(actor),
+                "key_id": policy.signature.key_id,
+            }),
+            evidence: vec![],
+        });
         Ok(ApiResponse::created(json!({
             "policy": policy,
             "diff": diff,
@@ -1071,12 +1089,19 @@ impl Service {
         self.config.auto_incorporate.insert(class.to_owned(), on);
         // Turning it on is itself an audited event: it is the hand-over of the
         // decision that changes what a client is served.
+        //
+        // Its own kind. It was appended as `approved`, which is C9's decision on a
+        // promotion proposal: no `proposal` field, which is what the store indexes
+        // `approved` on, so the event could not be found by the one index its kind
+        // declares — and it sat in the set `loops::fold_standing` reads for clean
+        // human promotions, escaping the count only because the class is in
+        // `change_class` here while `class_of` reads `scope` and `class`.
         self.outbox.push(Draft {
-            kind: "approved",
+            kind: "auto_incorporate_set",
             subject: HashId::from_sha256([0; 32]),
             data: json!({
-                "auto_incorporate": on,
                 "change_class": class,
+                "enabled": on,
                 "actor": actor_name(actor),
             }),
             evidence: vec![],
@@ -2195,6 +2220,68 @@ mod tests {
         );
     }
 
+    /// `issue_policy` signed a policy, stored it, returned it — and appended
+    /// nothing. So who issued which version was answerable only from the policy
+    /// currently in force, which the next issuance overwrites and which a restart
+    /// reads back from nowhere. `web/SPEC.md`'s second act is precisely about
+    /// reading that afterwards.
+    #[test]
+    fn issuing_a_policy_appends_who_issued_which_version() {
+        let mut service = service();
+        let root = HashId::from_sha256([7; 32]);
+        let issued = service.handle(
+            "POST",
+            "/policy",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "p-1",
+                "deployments": [{"root": root, "state": "active", "share": 1.0}],
+            }),
+            1_000,
+        );
+        assert_eq!(issued.status, 201, "{:?}", issued.body);
+        let policy = service.policy_in_force.clone().expect("a policy in force");
+
+        let drafts = service.take_outbox();
+        let event = drafts
+            .iter()
+            .find(|draft| draft.kind == "policy_issued")
+            .expect("an admin action appends an event");
+        assert_eq!(event.subject, policy.policy_id);
+        assert_eq!(event.data["policy"], json!(policy.policy_id));
+        assert_eq!(event.data["version"], json!(1));
+        assert_eq!(event.data["actor"], json!("adm"));
+        assert_eq!(event.data["key_id"], json!(policy.signature.key_id));
+        // No secret and no payload. The signature's bytes are not in the log, and
+        // neither is the policy body: S2 pulls that, and a copy here would be a
+        // second source of truth for what is in force.
+        assert!(
+            event.data.get("sig").is_none() && event.data.get("deployments").is_none(),
+            "{:?}",
+            event.data
+        );
+        // What was appended is the shape the registry declares.
+        serde_json::from_value::<agent_contracts::events::PolicyIssued>(event.data.clone())
+            .expect("the registered shape");
+
+        // A second issuance is a second line naming the version that landed, which
+        // is what makes the sequence of versions readable rather than only the last.
+        let again = service.handle(
+            "POST",
+            "/policy",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "p-2",
+                "deployments": [{"root": root, "state": "draining", "share": 0.0}],
+            }),
+            2_000,
+        );
+        assert_eq!(again.status, 201, "{:?}", again.body);
+        let second = service.take_outbox();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].data["version"], json!(2));
+    }
+
     #[test]
     fn the_auto_incorporate_switch_is_off_by_default_and_turning_it_on_is_audited() {
         let mut service = service();
@@ -2212,10 +2299,23 @@ mod tests {
         );
         assert_eq!(response.status, 200, "{:?}", response.body);
         assert!(service.config.auto_incorporates("lineage_internal"));
-        assert!(
-            service.take_outbox().iter().any(|d| d.kind == "approved"),
-            "the hand-over is itself an event"
-        );
+        // The hand-over is itself an event, and its own kind. It was appended as
+        // `approved`, which is C9's decision on a promotion proposal: it carried no
+        // `proposal`, the field the store indexes `approved` on, so the event was
+        // unfindable by the only index its kind declares — and it sat in the set
+        // `loops::fold_standing` reads for clean human promotions, escaping that
+        // count only because `class_of` reads `scope` and `class` while the class is
+        // in `change_class` here.
+        let drafts = service.take_outbox();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, "auto_incorporate_set");
+        assert_eq!(drafts[0].data["change_class"], json!("lineage_internal"));
+        assert_eq!(drafts[0].data["enabled"], json!(true));
+        assert_eq!(drafts[0].data["actor"], json!("adm"));
+        serde_json::from_value::<agent_contracts::events::AutoIncorporateSet>(
+            drafts[0].data.clone(),
+        )
+        .expect("the registered shape");
 
         // And an approver cannot flip it: it is the decision about decisions.
         assert_eq!(

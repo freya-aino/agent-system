@@ -26,11 +26,9 @@
 //!   the writer reserves at dispatch, not at submission — and the headroom that
 //!   follows. What is about to be spent is in `jobs` as `reserved_cost`, which is
 //!   the queue's figure and not the ledger's.
-//! - **No `policy` event in `events`.** `issue_policy` signs, stores and returns a
-//!   policy and appends nothing, so the four-eyes record the spec reads over
-//!   `/events` has no line for who issued what. The feed fixture holds what the
-//!   service actually appends: the telemetry window's fitness and the two kill
-//!   switches.
+//! - **`events` holds the `policy_issued` line.** The feed fixture is what the
+//!   service appends: the telemetry window's fitness, the policy issuance and the
+//!   two kill switches.
 //! - **The archive fixture is a filled view, not the dev profile's refusal.**
 //!   `Config::dev` runs no search, so `GET /archive` answers `503` and names what
 //!   is missing — which `service.rs` pins and which is not a shape the Archive

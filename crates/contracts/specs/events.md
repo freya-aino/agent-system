@@ -54,6 +54,12 @@ approved         { proposal[ix]: HashId, actor: string, reason: string, scope: s
                    decision: "approve", policy_hash: HashId, expires: Timestamp? }
 rejected         { proposal[ix]: HashId, actor: string, reason: string, scope: string,
                    decision: "reject", policy_hash: HashId }
+policy_issued    { policy[ix]: HashId, version: int, actor: string, key_id: string }
+                   // An admin issued a signed DeploymentPolicy. It names the signing key's id,
+                   // never the key or the signature, and carries no policy body: S2 pulls the
+                   // policy, and a copy in the log would be a second source of truth for it.
+auto_incorporate_set { change_class[ix]: string, enabled: bool, actor: string }
+                   // Who handed a change class to, or took it back from, automatic incorporation.
 bundle_published { bundle[ix]: HashId, root: HashId, release_set: HashId?, key_id: string }
 deployment_verified { bundle[ix]: HashId, instance: string, isolation: string, driver: string }
 deployment_failed   { bundle[ix]: HashId, instance: string, step: string, error: ErrorCode, detail: string }

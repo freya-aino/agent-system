@@ -268,6 +268,8 @@ pub fn indexed_field(kind: &str) -> Option<&'static str> {
         "drift_detected" => "scope",
         "promotion_proposed" => "unit",
         "gate_result" | "approved" | "rejected" => "proposal",
+        "policy_issued" => "policy",
+        "auto_incorporate_set" => "change_class",
         "bundle_published" | "deployment_verified" | "deployment_failed" => "bundle",
         "rollout_stage" | "rolled_back" | "demoted" => "deployment",
         "kill_switch" => "scope",

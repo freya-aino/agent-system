@@ -1188,6 +1188,26 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   headroom rather than clamped, because settlement charges what a run spent and
   `Ledger::settle` then marks the account exhausted. `entries` and `alerts` are
   unchanged, so a caller that read them still reads them.
+- **Closed: issuing an allocation policy appends an event.** `issue_policy` signed
+  a policy, stored it, returned it and appended nothing, so who issued which
+  version was answerable only from the policy currently in force — which the next
+  issuance overwrites and which a restart reads back from nowhere. An admin action
+  with no event is the one gap this system cannot have, and `web/SPEC.md`'s second
+  act is about reading it afterwards. `policy_issued` is a new kind, registered in
+  `events.md`, in the store's indexed-field table (on `policy`) and in the typed
+  registry in the same change as its emitter, and appended through the one path
+  that appends. It names the actor, the version, the policy id and the signing
+  key's id; the signature's bytes and the policy body stay out, because S2 pulls
+  the policy and a copy in the log would be a second source of truth for what is in
+  force. `POST /policy/auto-incorporate` was not in the same position — it did
+  append — but it appended as `approved`, C9's decision on a promotion proposal,
+  with no `proposal`: the field the store indexes `approved` on, so the event was
+  unfindable by the only index its kind declares, and it sat in the set
+  `loops::fold_standing` reads for clean human promotions, escaping that count only
+  because `class_of` reads `scope` and `class` while the class is in
+  `change_class`. It is now `auto_incorporate_set`, registered the same way. Both
+  kinds joined `obs::feed::AUDIT_KINDS`, whose doc comment already claimed to cover
+  configuration changes and covered none.
 - **Closed: the OpenAPI document covers exactly the routes the router serves.** The
   colon forms and the three omitted routes were already gone — the table had been
   rewritten and the test that pinned `:approve` with it — but only one direction was

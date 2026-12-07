@@ -177,6 +177,13 @@ pub fn aggregate(observations: &[(String, BTreeMap<String, f64>)]) -> Vec<Row> {
 /// Status changes, promotions, gates, approvals, rollouts, rollbacks, quarantines,
 /// exports, `no_sample` flaggings (the fact, never the content), kill-switch use,
 /// and configuration changes.
+///
+/// The configuration changes this list said it covered were not in it: issuing an
+/// allocation policy and handing a change class to automatic incorporation are both
+/// admin acts that decide what a deployment serves. Like `kill_switch`, they name a
+/// policy or a class rather than a Unit, so `audit_filter`'s per-subject query does
+/// not reach them and the Audit view asks for them by kind; they are in the set
+/// because the set is what "the audit trail" means here.
 pub const AUDIT_KINDS: &[&str] = &[
     "committed",
     "retired",
@@ -185,6 +192,8 @@ pub const AUDIT_KINDS: &[&str] = &[
     "gate_result",
     "approved",
     "rejected",
+    "policy_issued",
+    "auto_incorporate_set",
     "bundle_published",
     "deployment_verified",
     "deployment_failed",
