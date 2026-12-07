@@ -47,30 +47,40 @@ that only the dev proxy was making work. It needs a built `dist/` and a running
 |---|---|---|
 | Overview | `#/` | What needs me, right now? Every tile is a read and a deep link; nothing on it mutates. |
 | Live members | `#/members` | Which members are serving, which candidates are being measured on the live system, and what is each one's fitness **with `n`**? |
+| Archive | `#/archive` | How much of the descriptor space have we reached, and who holds each cell? |
+| Campaigns | `#/campaigns` | What is the meta-optimizer spending, under which method, and is it beating its baseline? |
 | Promotions | `#/promotions` | What is waiting to be incorporated, on what evidence (live versus inbound), and what is still blocking it? |
+| Promotion detail | `#/promotions/{id}` | Should I incorporate *this one*? Approve and reject live here, where the evidence they require is. |
 | Allocation | `#/allocation` | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? |
 | Capacity | `#/capacity` | Is front-facing p99 under the target, how much capacity is internal work getting, and **why** did the controller settle there? |
-| Operations | `#/experiments`, `#/budgets`, `#/safety` | Experiments, queue depth with reserved cost, budget spend, and the kill switch. |
+| Experiments | `#/experiments` | What is running, what is queued, what did it cost — **and start one**. Queue depth with reserved cost beside it, because jobs differ by orders of magnitude in spend and depth alone says nothing about what is about to be spent. |
+| Budgets | `#/budgets` | Where is the money going, and what caps are in force? Settled, reserved and committed as three figures; headroom absent where a dimension has no ceiling, and signed where a cap was passed. |
+| Safety | `#/safety` | What is stopped, by whom, and what is drifting? The full scope picker — global, experiment, lineage, bundle — with what is in flight inside the scope and the engagement history on screen before the click. |
+| Audit | `#/audit` | What happened; what happened to *this*; who decided? The query grammar, over the window and over the log. |
+| Lineage | `#/lineages/{root}` | Where did this come from, and what came of it? |
+| Unit | `#/units/{hash}` | What *is* this hash? Reachable from every hash on every page. |
 
 `SPEC.md` is what this interface is *for*: the four acts it exists to make safe, the
-seven rules it holds to as acceptance criteria, and the full view inventory. The
-table above is the subset that is built today.
+seven rules it holds to as acceptance criteria, and the view inventory. The table
+above is the whole of that inventory, less the Served surface view, which is
+withdrawn — `SPEC.md` records why, and it is a decision rather than a gap.
 
-The routes are `lib/router.js`'s table and nothing else builds a URL. Campaigns,
-Audit, Promotion detail, Lineage and Unit are routes with no view yet: the rail
-lists the first two and marks them, and every one of them lands on a page that says
-the view is not written rather than on a page answering a different question. Hash
-routing is deliberate — S1 serves every unmatched GET as an asset, so a path-based
-router would need the service's route table changed for the sake of the URL bar, and
-the fragment never reaches the service.
+The routes are `lib/router.js`'s table and nothing else builds a URL. **Every entry
+in the rail now has a view**, and the three parameterised routes — promotion detail,
+lineage and unit — are reached from the pages that link to them. An unmatched path
+lands on a page that says the link is bad rather than on a page answering a different
+question. Hash routing is deliberate — S1 serves every unmatched GET as an asset, so
+a path-based router would need the service's route table changed for the sake of the
+URL bar, and the fragment never reaches the service.
 
-Operations answers three of the inventory's routes because it is still one page
-holding Experiments, Budgets and Safety. Splitting it is part of porting it off
-`Fetch.svelte`, which it and Promotions are the last two views on. The rest read
-through `lib/stores/resource.js` and render in `lib/components/Panel.svelte`, which
-is what makes rule 4's sentence a component rather than a convention: the panel
-renders `Projection` after its body, so a view cannot show a figure without showing
-what the figure is and when it was read.
+`#/experiments`, `#/budgets` and `#/safety` were one page, `Operations`, which
+answered three questions belonging to three readers at three moments. They shared a
+page because there was nowhere else to put them. Splitting them was the last of the
+port off `lib/Fetch.svelte`, **which is now deleted**: every view reads through
+`lib/stores/resource.js` and renders in `lib/components/Panel.svelte`, which is what
+makes rule 4's sentence a component rather than a convention — the panel renders
+`Projection` after its body, so a view cannot show a figure without showing what the
+figure is and when it was read.
 
 ## Rules this UI follows
 

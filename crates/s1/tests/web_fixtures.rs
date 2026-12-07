@@ -19,13 +19,40 @@
 //!   population, no archive, no campaign and nothing proposing a promotion. A
 //!   proposal here would need a store, a gate run and a loop tick, which is
 //!   `promotions.rs`'s subject and not an API shape.
-//! - **`budgets` holds the account and no ledger line**, with a budget set and
-//!   three jobs queued against it. `entries` and `alerts` are still empty, because
-//!   nothing has finished running and nothing has crossed the soft cap; the account
-//!   carries the caps that were set, a `reserved` of zero — the jobs are queued and
-//!   the writer reserves at dispatch, not at submission — and the headroom that
-//!   follows. What is about to be spent is in `jobs` as `reserved_cost`, which is
-//!   the queue's figure and not the ledger's.
+//! - **`budgets` holds five accounts, because one fully-unspent global cap is the
+//!   only case the Budgets view does not have to get right.** `GET /budgets` serves
+//!   `headroom` as a per-dimension object of **nullable** numbers, `soft_cap` and
+//!   `soft_headroom` as `null` where there is none, a window that is `null` for an
+//!   all-time account, and a **signed** headroom that publishes an overrun as the
+//!   overrun. Every one of those is a case where drawing a `0` would invert the
+//!   claim, so the fixture carries one account per case:
+//!
+//!   - `b-web` — the global cap, with every dimension bounded, a soft cap and a
+//!     rolling 24h window. The one the experiments reserve against.
+//!   - `b-cost-only` — a cap on money and nothing else, no soft cap, no window. Its
+//!     `headroom.tokens`, `.wall_ms` and `.runs` are `null` because `exceeds` reads
+//!     a cap dimension of 0 as **unbounded**: a `0` drawn there would say "nothing
+//!     left" about the one account that may spend without limit. `window.window_ms`
+//!     and `window.from` are `null` rather than `0`, which reads as the epoch.
+//!   - `b-lineage` — a child of `b-web` whose spend is **entirely reservations**:
+//!     `settled` is zero, `reserved` is not, and `committed` is their sum, which is
+//!     the figure the caps are checked against. A budget held by jobs in flight must
+//!     not read as one already spent. Its soft cap is crossed by that reservation,
+//!     so `soft_cap_crossed`, `soft_headroom` (negative) and the `alerts` list are
+//!     all exercised.
+//!   - `b-overrun` — a child settled past its cap. `headroom.cost` is negative and
+//!     is **not clamped**: settlement charges what a run actually spent and
+//!     `Ledger::settle` marks the account `Exhausted` afterwards rather than
+//!     refusing the charge, so the overshoot is real money.
+//!   - `b-held` — a child of `b-overrun`, open itself and `dispatchable: false`,
+//!     with `blocked_by` naming `b-overrun`. The case where the account that refuses
+//!     is not the one being read (rule 5).
+//!
+//!   The reservations and the settlement are driven through `Ledger::reserve` and
+//!   `Ledger::settle` — the ledger's own API, which is what the scheduler and the
+//!   writer call — rather than over HTTP, because no route reserves or settles: both
+//!   happen around a job the fixture has no worker to run. `entries` is therefore
+//!   the real two lines one settled run posts, one per account in its chain.
 //! - **`events` holds the `policy_issued` line.** The feed fixture is what the
 //!   service appends: the telemetry window's fitness, the policy issuance and the
 //!   two kill switches.
@@ -381,6 +408,160 @@ async fn the_web_fixtures_are_what_the_service_serves() {
         NOW + 2_000,
     );
     assert_eq!(submitted.status, 201, "{:?}", submitted.body);
+
+    // A second experiment, on a second shard. `/jobs` publishes depth **per
+    // shard**, and Safety's scope picker has to show what is in flight inside one
+    // experiment's scope and inside the whole node — two figures that are the same
+    // number while one shard holds everything, which is a fixture that cannot tell
+    // a correct derivation from a wrong one.
+    let second = service.handle(
+        "POST",
+        "/experiments",
+        Some(OPERATOR),
+        &json!({
+            "idempotency_key": "x-2",
+            "lineage_root": lineage,
+            "config_ref": config_ref,
+            "budget_id": "b-web",
+            "shard": "pop-1-1",
+            "max_cost": 0.5,
+        }),
+        NOW + 2_500,
+    );
+    assert_eq!(second.status, 201, "{:?}", second.body);
+
+    // ---- four more accounts, for the four cases a `0` would invert -----------
+    //
+    // Driven through the route, like `b-web`: the caps are a caller's to set. What
+    // the route cannot do is reserve or settle — both happen around a job, and
+    // there is no worker here to run one — so the spend below goes through
+    // `Ledger::reserve` and `Ledger::settle`, which is what the scheduler and the
+    // writer call.
+    for (id, cap, soft, parent, window) in [
+        // A cap on money and nothing else: three dimensions unbounded, no soft cap,
+        // no window.
+        (
+            "b-cost-only",
+            Budget {
+                tokens: 0,
+                cost: 40.0,
+                wall_ms: 0,
+                runs: 0,
+            },
+            None,
+            None,
+            None,
+        ),
+        // A child whose whole spend is reservations, with a soft cap low enough
+        // that holding the money crosses it.
+        (
+            "b-lineage",
+            Budget {
+                tokens: 4_000_000,
+                cost: 25.0,
+                wall_ms: 3_600_000,
+                runs: 400,
+            },
+            Some(Budget {
+                tokens: 2_000_000,
+                cost: 2.0,
+                wall_ms: 3_600_000,
+                runs: 200,
+            }),
+            Some("b-web"),
+            Some(3_600_000u64),
+        ),
+        // A child that will settle past its own cap.
+        (
+            "b-overrun",
+            Budget {
+                tokens: 0,
+                cost: 1.0,
+                wall_ms: 0,
+                runs: 0,
+            },
+            None,
+            Some("b-web"),
+            None,
+        ),
+        // A child of the overrun one: open itself, and refused by its parent.
+        (
+            "b-held",
+            Budget {
+                tokens: 0,
+                cost: 10.0,
+                wall_ms: 0,
+                runs: 0,
+            },
+            None,
+            Some("b-overrun"),
+            None,
+        ),
+    ] {
+        let mut body = json!({
+            "idempotency_key": format!("b-{id}"),
+            "cap": cap,
+        });
+        if let Some(soft) = soft {
+            body["soft_cap"] = json!(soft);
+        }
+        if let Some(parent) = parent {
+            body["parent"] = json!(parent);
+        }
+        if let Some(window) = window {
+            body["window_ms"] = json!(window);
+        }
+        let opened = service.handle(
+            "POST",
+            &format!("/budgets/{id}"),
+            Some(OPERATOR),
+            &body,
+            NOW + 1_500,
+        );
+        assert_eq!(opened.status, 200, "{id}: {:?}", opened.body);
+    }
+
+    // Money held and not spent: `settled` stays zero, `reserved` does not, and
+    // `committed` is the sum the cap is checked against. The soft cap is 2.0, so
+    // this crossing is what puts `b-lineage` in `alerts` and in `/healthz`'s
+    // `budget_alerts`.
+    let held = Budget {
+        tokens: 150_000,
+        cost: 3.0,
+        wall_ms: 60_000,
+        runs: 1,
+    };
+    service
+        .ledger
+        .reserve("job-in-flight", "b-lineage", &held, NOW + 6_500)
+        .expect("the chain lets it through");
+
+    // And money spent past a cap. Reserved at the cap and settled above it:
+    // settlement charges what the run actually consumed, which is why `Headroom` is
+    // signed and why clamping it would hide the one figure an operator needs.
+    let reserved = Budget {
+        tokens: 0,
+        cost: 1.0,
+        wall_ms: 0,
+        runs: 1,
+    };
+    service
+        .ledger
+        .reserve("job-overran", "b-overrun", &reserved, NOW + 6_600)
+        .expect("at the cap, which `exceeds` allows");
+    let spent = Budget {
+        tokens: 90_000,
+        cost: 1.5,
+        wall_ms: 42_000,
+        runs: 1,
+    };
+    let posted = service
+        .ledger
+        .settle("job-overran", "run-overran", &spent, NOW + 6_700)
+        .expect("the reservation exists");
+    // One line per account in the chain — `b-overrun` and `b-web` — which is why
+    // the ledger's `cost` column sums to more than the money spent.
+    assert_eq!(posted.len(), 2, "a charge posts once per enclosing account");
 
     // ---- a policy, so `/policy` is a diff and an adoption rather than nulls --
     // Issued by an admin, signed, and *pulled*: this produces an artifact and

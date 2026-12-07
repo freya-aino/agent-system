@@ -24,56 +24,72 @@ const PROMOTION = `/promotions/${fixture('promotion').proposal}`
 // Every mutation the UI offers today. A control missing from this table is a
 // mutation whose refusal nobody checks, so the table is the inventory.
 //
-// `renders` is whether the view hands the error to `lib/components/Refusal.svelte`.
-// Where it is false the view still prints the detail string and drops the `code`,
-// the HTTP status and `needs` — `Fetch.svelte`'s mutation outcome is one line of
-// text with no control on it, so a 429 and a 403 are presented identically. Those
-// entries keep their two `fixme`s and name that as what is missing.
+// **Every control here hands its error to `lib/components/Refusal.svelte`.** The
+// table used to carry a `renders` flag and six `fixme`s: the views on
+// `Fetch.svelte` printed `error.message` as one line of text with no control on it,
+// so a 429 and a 403 were presented identically. `Fetch.svelte` is deleted and
+// `Operations.svelte` is now Experiments, Budgets and Safety, so the three
+// assertions below are assertions for every row.
 const MUTATIONS = [
-  // `renders`: this control hands the mutation's error to `Refusal.svelte`, so the
-  // two tests below it are assertions rather than recorded gaps. The others still
-  // print `error.message` and drop the code, the status and `needs`.
   {
     view: PROMOTION,
     control: 'Approve',
     path: '**/promotions/*/approve',
     method: 'POST',
-    renders: true,
   },
   {
     view: PROMOTION,
     control: 'Reject',
     path: '**/promotions/*/reject',
     method: 'POST',
-    renders: true,
   },
   {
     view: 'members',
     control: 'Drain this deployment',
     path: '**/deployments/*/drain',
     method: 'POST',
-    renders: true,
   },
   {
     view: 'allocation',
     control: 'Sign and publish',
     path: '**/policy',
     method: 'POST',
-    renders: true,
   },
   {
     view: 'allocation',
     control: 'Turn auto-incorporate on',
     path: '**/policy/auto-incorporate',
     method: 'POST',
-    renders: true,
   },
-  { view: 'experiments', control: 'Drain everything', path: '**/killswitch', method: 'POST' },
-  { view: 'experiments', control: 'Stop everything', path: '**/killswitch', method: 'POST' },
-  { view: 'experiments', control: 'release', path: '**/killswitch/*', method: 'DELETE' },
+  // The fourth act, which had no control at all until Experiments was written:
+  // `POST /experiments` was served, authorised and documented and reachable from
+  // nothing, so the one mutation this system exists for had no refusal to check.
+  {
+    view: 'experiments',
+    control: 'Submit this run',
+    path: '**/experiments',
+    method: 'POST',
+  },
   { view: 'experiments', control: 'pause', path: '**/experiments/*/pause', method: 'POST' },
   { view: 'experiments', control: 'resume', path: '**/experiments/*/resume', method: 'POST' },
   { view: 'experiments', control: 'cancel', path: '**/experiments/*/cancel', method: 'POST' },
+  { view: 'budgets', control: 'Set this cap', path: '**/budgets/*', method: 'POST' },
+  // The third act, both halves. Engaging is an operator's and releasing is an
+  // admin's, and neither control is hidden or disabled by the role this session
+  // holds — which is what makes the asymmetry something the service states rather
+  // than something the UI implements.
+  {
+    view: 'safety',
+    control: 'Engage this kill switch',
+    path: '**/killswitch',
+    method: 'POST',
+  },
+  {
+    view: 'safety',
+    control: 'Release this switch',
+    path: '**/killswitch/*',
+    method: 'DELETE',
+  },
 ]
 
 const FORBIDDEN = refusal(
@@ -105,10 +121,6 @@ function control(page, mutation) {
 
 for (const mutation of MUTATIONS) {
   const name = `${mutation.view} · ${mutation.control}`
-  // The two assertions about *what* the refusal says are the ones the port buys, so
-  // they are tests where the view renders a `Refusal` and `fixme`s where it does
-  // not. A failing expectation recorded is worth more than one not written.
-  const declare = mutation.renders ? test : test.fixme
 
   test(`${name} is live before the click and renders what the service refused`, async ({
     page,
@@ -135,10 +147,10 @@ for (const mutation of MUTATIONS) {
     await expect(page.getByRole('button', { name: /retry/i })).toHaveCount(0)
   })
 
-  // Where the view hands the error to `Refusal.svelte` this is a test; elsewhere it
-  // is still the recorded gap, because those views print `error.message` and drop
-  // the `code`, the HTTP status and `needs`, all three of which `ApiError` carries.
-  declare(
+  // The `code`, the HTTP status and `needs`: all three are on `ApiError`, and all
+  // three were dropped by the views that printed `error.message`. Nothing prints
+  // `error.message` any more.
+  test(
     `${name} names the refusal's code and the role it needs`,
     async ({ page }) => {
       await mockS1(page)
@@ -154,9 +166,8 @@ for (const mutation of MUTATIONS) {
 
   // A retry of a refused mutation re-sends it under the *same* idempotency key —
   // `api/http.js` releases a key only on success — so the service answers it once
-  // however many times the button is pressed. Recorded as a gap for the views that
-  // still present a 429 and a 403 identically.
-  declare(
+  // however many times the button is pressed.
+  test(
     `${name} offers a retry when the service said the refusal was retryable`,
     async ({ page }) => {
       await mockS1(page)
@@ -173,9 +184,8 @@ for (const mutation of MUTATIONS) {
   )
 }
 
-// Reads get this right today, which is what the mutations are being measured
-// against: `Fetch.svelte` prints the detail with its status and offers a retry only
-// where the service said one would help.
+// A read, held to the same three facts. Reads and mutations now render the same
+// component, which is the point of there being one.
 test('a refused read is rendered with its status and offers no retry', async ({ page }) => {
   await mockS1(page)
   await page.route('**/promotions', (route) =>
@@ -190,10 +200,8 @@ test('a refused read is rendered with its status and offers no retry', async ({ 
   await openView(page, 'promotions')
 
   await expect(page.getByText(/forbidden: reading the promotion queue/)).toBeVisible()
-  // `Refusal.svelte`'s four fields, which the queue reaches now that it reads
-  // through `stores/resource.js` rather than `Fetch.svelte`: the code, the status —
-  // necessary while `unauthorized` covers both 401 and 403 — the detail, and what
-  // it would need.
+  // `Refusal.svelte`'s four fields: the code, the status — necessary while
+  // `unauthorized` covers both 401 and 403 — the detail, and what it would need.
   await expect(page.locator('.refusal .code')).toHaveText('unauthorized')
   await expect(page.locator('.refusal .status')).toHaveText('HTTP 403')
   await expect(page.locator('.refusal .needs')).toContainText('viewer')

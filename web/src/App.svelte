@@ -28,7 +28,9 @@
   import Unit from './views/Unit.svelte'
   import Allocation from './views/Allocation.svelte'
   import Capacity from './views/Capacity.svelte'
-  import Operations from './views/Operations.svelte'
+  import Experiments from './views/Experiments.svelte'
+  import Budgets from './views/Budgets.svelte'
+  import Safety from './views/Safety.svelte'
   import Unrouted from './views/Unrouted.svelte'
   import Refusal from './lib/components/Refusal.svelte'
   import { href, route } from './lib/router.js'
@@ -39,10 +41,12 @@
   // this file's: a name here that the table does not carry would be a view nothing
   // can reach.
   //
-  // `Operations` answers three of them. `SPEC.md`'s inventory lists Experiments,
-  // Budgets and Safety as three views and this one page is still all three, so each
-  // of their URLs lands on the page that holds the answer rather than on an error.
-  // Splitting it is the port off `Fetch.svelte`, not this change.
+  // Experiments, Budgets and Safety were one page — `Operations` — which answered
+  // three of these names at once. The three questions belong to three readers at
+  // three moments: what is running and what will it cost, where is the money going,
+  // and what is stopped. They shared a page because there was nowhere else to put
+  // them, and splitting them was the last of the port off `Fetch.svelte`, which is
+  // now deleted because nothing imports it.
   const VIEWS = {
     overview: Overview,
     members: Swarms,
@@ -57,9 +61,9 @@
     unit: Unit,
     allocation: Allocation,
     capacity: Capacity,
-    experiments: Operations,
-    budgets: Operations,
-    safety: Operations,
+    experiments: Experiments,
+    budgets: Budgets,
+    safety: Safety,
     audit: Audit,
   }
 
@@ -80,7 +84,9 @@
     { to: '/promotions', names: ['promotions', 'promotion'], label: 'Promotions' },
     { to: '/allocation', names: ['allocation'], label: 'Allocation' },
     { to: '/capacity', names: ['capacity'], label: 'Capacity' },
-    { to: '/experiments', names: ['experiments', 'budgets', 'safety'], label: 'Operations' },
+    { to: '/experiments', names: ['experiments'], label: 'Experiments' },
+    { to: '/budgets', names: ['budgets'], label: 'Budgets' },
+    { to: '/safety', names: ['safety'], label: 'Safety' },
     { to: '/audit', names: ['audit'], label: 'Audit' },
   ]
 
@@ -352,9 +358,6 @@
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: inherit;
-  }
-  :global(.muted) {
-    color: var(--fg-3);
   }
 
   .top {

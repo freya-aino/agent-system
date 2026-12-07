@@ -6,6 +6,13 @@
       "oldest_ready_ms": 7000,
       "ready": 3,
       "reserved_cost": 2.25
+    },
+    "pop-1-1": {
+      "dead_letter": 0,
+      "in_flight": 0,
+      "oldest_ready_ms": 6500,
+      "ready": 3,
+      "reserved_cost": 1.5
     }
   }
 }

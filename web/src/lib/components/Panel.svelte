@@ -8,9 +8,10 @@
   // projection line in one component means a view cannot render a figure without
   // also rendering what the figure is — and there is one place to test it.
   //
-  // It is the `resource` counterpart of `Fetch.svelte`, which knows when a load
-  // returned and does not say. The six views still on `Fetch.svelte` are a separate
-  // port; this is what they port onto.
+  // It replaced `lib/Fetch.svelte`, which knew when a load returned and did not say
+  // so — the moment never reached its slot, so a view on it could not state the age
+  // of its own figures. Every view reads through `stores/resource.js` and renders
+  // here now, and `Fetch.svelte` is deleted.
   import Projection from './Projection.svelte'
   import Refusal from './Refusal.svelte'
 

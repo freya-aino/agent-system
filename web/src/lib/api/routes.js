@@ -186,6 +186,20 @@ export const setAutoIncorporate = (changeClass, enabled) =>
     enabled,
   })
 
+/**
+ * Stop dispatch in one scope. An operator's act; releasing is an admin's.
+ *
+ * The intent names the **scope and the mode**, not just the route. A key is held
+ * per intent until the service answers it (`api/http.js`), so one key for every
+ * engage would let a drain of one lineage be answered with the stored result of a
+ * stop of everything — the same defect `setAutoIncorporate` carried while its key
+ * ignored the change class. Stopping one scope and stopping another are two
+ * decisions and they are keyed as two.
+ */
 export const engageKillSwitch = (scope, mode, reason) =>
-  mutate('/killswitch', 'killswitch', { ...scope, mode, reason })
+  mutate('/killswitch', `killswitch:${mode}:${Object.values(scope).join(':')}`, {
+    ...scope,
+    mode,
+    reason,
+  })
 export const releaseKillSwitch = (id) => del(`/killswitch/${seg(id)}`, `release:${id}`)

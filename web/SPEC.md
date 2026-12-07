@@ -122,11 +122,34 @@ explains it.
 | **Promotion detail** | Should I incorporate *this one*? | approver | `/promotions/{id}` | approve, reject |
 | **Allocation** | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? | viewer, admin | `/policy` | issue, auto-incorporate |
 | **Capacity** | Is front-facing p99 under target, how much capacity is internal work getting, and **why** did the controller settle there? | viewer | `/deployments[].capacity` | none |
-| **Experiments** | What is running, what is queued, what did it cost — and start one | operator | `/experiments`, `/jobs` | submit, pause, resume, cancel |
+| **Experiments** | What is running, what is queued, what did it cost — and start one | operator | `/experiments`, `/jobs`, `/budgets` | submit, pause, resume, cancel |
 | **Budgets** | Where is the money going, and what caps are in force? | operator | `/budgets` | set budget |
-| **Safety** | What is stopped, by whom, and what is drifting? | operator, admin | `/killswitch`, `/healthz` | engage (full scope picker), release |
+| **Safety** | What is stopped, by whom, and what is drifting? | operator, admin | `/killswitch`, `/healthz`, `/jobs`, `/experiments` | engage (full scope picker), release |
 | **Audit** | What happened; what happened to *this*; who decided? | all | `/events` (the window) + `/events/history` (the log) + the live feed | none |
 | **Lineage & Unit** | Where did this come from, what came of it, and what *is* it? | viewer | `/lineages/{root}`, `/units/{hash}` | none |
+
+### Two views read more than they own, because the act requires it
+
+`Experiments` reads `/budgets` and `Safety` reads `/jobs` and `/experiments`, and
+neither read belongs to the view's own question. Both are there because the act's
+own checklist is above:
+
+- **Spend money** requires the budget's remaining headroom and whether a soft cap is
+  already crossed, *before* the dispatch. A submit form that sent the reader to
+  Budgets in another tab to find the headroom would be the act without the evidence
+  the act is defined by.
+- **Stop the system** requires what is in flight inside the scope, as queue depth
+  with reserved cost. `/jobs` publishes depth per **shard** and carries no
+  experiment, lineage or bundle dimension, so an experiment or lineage scope's figure
+  is the depth of the shard its experiments own — an **upper bound**, labelled as
+  one — and a bundle scope has no figure at all. That last one is absent with its
+  reason and never a zero: a bundle switch revokes a published bundle in the
+  registry, and a queue of nothing is a different claim from a quantity this node
+  does not hold.
+
+A third reading would settle the second honestly: a per-scope depth on `/jobs`. Until
+then the upper bound is on screen as an upper bound, which is the rule-6 shape for a
+figure that is known to be imprecise rather than absent.
 
 ### The Served surface view is withdrawn
 

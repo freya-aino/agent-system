@@ -6,13 +6,18 @@
 // system. And every bounded window has to say it is a window, because a list that
 // ends is read as a history that ended.
 //
-// Three of the seven panels below pass now. `views/Swarms.svelte`,
-// `views/Capacity.svelte` and `views/Allocation.svelte` are on
-// `lib/stores/resource.js` and `lib/components/Panel.svelte`, which renders
-// `Projection` after every panel body — so a view cannot show a figure without
-// showing what the figure is. The four that remain belong to Promotions and
-// Operations, which are still on `Fetch.svelte`; that component knows when a load
-// returned and does not say.
+// **Every panel below passes.** `Fetch.svelte` is deleted: it was the one place
+// that knew when a load returned and did not pass the moment to its slot, and the
+// last view on it — `Operations.svelte` — is now Experiments, Budgets and Safety,
+// each reading through `lib/stores/resource.js` and rendering in
+// `lib/components/Panel.svelte`. `Panel` renders `Projection` after every body, so a
+// view cannot show a figure without showing what the figure is.
+//
+// One panel on this list is deliberately not a `Panel`: Safety's **Engage a switch**
+// shows no folded figure of its own — it is a form over the two reads whose panels
+// are on the same page — and wrapping it in one would have made the kill switch
+// disappear whenever `/jobs` refused. It is absent from the table for that reason
+// rather than missing from it.
 //
 // The sentence is `lib/components/Projection.svelte`'s, and the assertion is the one
 // `overview.spec.js` makes: "a fold of <source> · as of <t>". `SPEC.md` quotes it
@@ -21,40 +26,70 @@
 import { expect, test } from '@playwright/test'
 import { FEED, fixture, mockS1, openView, openFeed } from '../support/s1.js'
 
-// Every panel a view renders, with the heading that identifies it. `folds` marks
-// the ones whose view reads through `stores/resource.js` and renders
-// `lib/components/Projection.svelte`; the rest are still on `Fetch.svelte`, the one
-// place that knows when a load returned and does not pass the moment to its slot.
+// Every panel a view renders, by the heading that identifies it.
 //
-// A view still on `Fetch.svelte` gets its test anyway, and the `fixme` names what
-// is in the way: a recorded failing expectation is worth more than one not written.
+// Two things this table has to be honest about, and the old one was not:
+//
+// - **The heading is matched as a heading**, not with `hasText`. A text filter
+//   matched any section whose *prose* contained the words — "Queue" is inside
+//   "Running and queued", and "Every gate the class requires" is a sentence in a
+//   neighbouring panel — and the old locator was `'main section, main'`, whose first
+//   match in document order is `main` itself. So every row was really asserting that
+//   the line appeared *somewhere on the page*, which is true of any page holding one
+//   panel.
+// - **`scope` says where the sentence belongs.** A `Panel` renders `Projection`
+//   after its own body, so a panel-based view states it per panel. `Promotions` and
+//   `PromotionDetail` render one `Projection` above their sections instead: there,
+//   the age is a statement about the view, because both read one resource and every
+//   section on the page is a fold of that one read at that one moment. Rule 4 is
+//   satisfied either way and the two are not the same assertion, so the table says
+//   which it is making rather than weakening both to the looser one.
 const PANELS = [
-  { view: 'members', heading: 'Serving', folds: true },
-  { view: 'members', heading: 'Internal cohort', folds: true },
-  { view: 'promotions', heading: 'Waiting on a decision', folds: true },
-  { view: `/promotions/${fixture('promotion').proposal}`, heading: 'Every gate the class requires', folds: true },
-  { view: 'allocation', heading: 'In force', folds: true },
-  { view: 'capacity', heading: 'Capacity and latency', folds: true },
+  { view: 'members', heading: 'Serving' },
+  { view: 'members', heading: 'Internal cohort' },
+  { view: 'promotions', heading: 'Waiting on a decision', scope: 'view' },
+  {
+    view: `/promotions/${fixture('promotion').proposal}`,
+    heading: 'Every gate the class requires',
+    scope: 'view',
+  },
+  { view: 'allocation', heading: 'In force' },
+  // Capacity titles each plate with the bundle it is about, so the heading is this
+  // text and then a hash.
+  { view: 'capacity', heading: /^Capacity and latency/ },
+  // The three views `Operations.svelte` became. Each panel reads one resource and
+  // renders `Projection` under its body, which is what the port bought.
+  { view: 'experiments', heading: 'Start a run' },
+  { view: 'experiments', heading: 'Running and queued' },
   { view: 'experiments', heading: 'Queue' },
-  { view: 'experiments', heading: 'Budgets' },
+  { view: 'budgets', heading: 'Accounts, caps and headroom' },
+  { view: 'budgets', heading: 'Settled runs' },
+  { view: 'safety', heading: 'Engaged now' },
+  { view: 'safety', heading: 'Engagement history' },
+  { view: 'safety', heading: 'Standing conditions' },
 ]
 
 for (const panel of PANELS) {
-  ;(panel.folds ? test : test.fixme)(
-    `the ${panel.view} · ${panel.heading} panel says it is a fold of the log and when it was read`,
+  const named = typeof panel.heading === 'string' ? `"${panel.heading}"` : String(panel.heading)
+  test(
+    `the ${panel.view} · ${named} panel says it is a fold of the log and when it was read`,
     async ({ page }) => {
-      // Missing, where this is a `fixme`: `views/Operations.svelte` is on
-      // `Fetch.svelte`, which does not pass the moment a load returned to its
-      // slot, so the view cannot state the age.
       await mockS1(page)
       await openView(page, panel.view)
-      const section = page
-        .locator('main section, main')
-        .filter({ hasText: panel.heading })
-        .first()
+      const heading = page.getByRole('heading', {
+        name: panel.heading,
+        exact: typeof panel.heading === 'string',
+      })
+      await expect(heading.first()).toBeVisible()
+      // The outermost section holding that heading, or the view where the sentence
+      // is the view's.
+      const where =
+        panel.scope === 'view'
+          ? page.locator('main')
+          : page.locator('main section').filter({ has: heading }).first()
       // The wording `Projection.svelte` renders. The clause order is the
       // component's: what the fold is of, then when it was read.
-      await expect(section).toContainText(/a fold of .*· as of /)
+      await expect(where).toContainText(/a fold of .*· as of /)
     },
   )
 }

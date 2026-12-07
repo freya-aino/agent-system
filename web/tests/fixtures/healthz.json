@@ -1,6 +1,8 @@
 {
-  "budget_alerts": [],
-  "experiments": 1,
+  "budget_alerts": [
+    "b-lineage"
+  ],
+  "experiments": 2,
   "four_eyes": true,
   "kill_switches": 1,
   "needs_external_services": false,

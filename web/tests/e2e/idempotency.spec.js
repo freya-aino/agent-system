@@ -71,13 +71,16 @@ test(
     // purpose is that incorporating a candidate is a deliberate, attributable act.
     // The key is now held per intent until the mutation settles.
     //
-    // The kill switch is the clearest case: its buttons are never disabled while a
-    // request is in flight, so the two clicks both land.
+    // The kill switch is the clearest case, and deliberately so: it is the one
+    // control in the interface whose effect is that the system stops, and it is
+    // never disabled while a request is in flight — on that control a button that
+    // stops taking clicks is the wrong failure, and the key is the mechanism rather
+    // than a second guard that hides whether the first works.
     await mockS1(page)
-    await openView(page, 'experiments')
+    await openView(page, 'safety')
     const engagements = await record(page, '**/killswitch', { delay: 400 })
 
-    await page.getByRole('button', { name: 'Stop everything' }).dblclick()
+    await page.getByRole('button', { name: 'Engage this kill switch' }).dblclick()
 
     await expect.poll(() => engagements.length).toBe(2)
     expect(engagements[1].idempotency_key).toBe(engagements[0].idempotency_key)
