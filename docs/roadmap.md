@@ -876,6 +876,14 @@ running beside a campaign step would be two selections over one population.
   restarted writer starts with an empty view and refills it as the population is
   measured again. Registering every member at the bottom of every axis instead
   would claim a coverage the evidence does not support, so it does not.
+- **An archive that holds nothing does not say why.** Since C6's funnel refuses a
+  candidate that measured nothing, selection never commits it and the archive is
+  never offered it, so a broken environment now reads `held: 0, unscored: []` — the
+  same view as a population that has not run a generation yet. The reason is in the
+  log, as `experiment_outcome` with `infra_error` and its unscored counts, and in
+  `/healthz`'s `search`; it is not in the archive view, which "absent, not zero"
+  says it should be. What that needs is the view carrying the generation's refused
+  candidates and their reason, which it has no field for.
 - **`archive_view` has no route.** It is implemented and tested as the read it is,
   and no HTTP handler serves it, so the dashboard still cannot show coverage or the
   occupied cells.
@@ -893,6 +901,52 @@ running beside a campaign step would be two selections over one population.
   sha256:69c67ee5… is not present`. It is reported and not fatal, as a link failure
   is, but it means an operator that returned an identical Unit was recorded as its
   own ancestor's child. Whether C6 should emit that edge at all is C6's call.
+
+### Budget spent on nothing, and a log that said it 3,331 times
+
+The two decisions the archive-placement investigation left open, settled.
+
+**A record with no sample is not an evaluation.** C6's funnel reported
+`FunnelResult::Evaluated` for a candidate whose record carried no sample for any
+metric the suite names: budget spent, a record stored, `metrics` empty, and the
+caller told the candidate had been evaluated. `Evaluated::samples` returns
+`Some(&[])` rather than `None` for a metric no trace could be scored for — the
+present-but-empty vector C3's `NoSamples` guard was taught to catch and C5's
+`Unmeasured` refusal fires on — so the funnel never looked. Stage 3 now returns a
+typed failure, with the kind read off the unscored reasons rather than off the shape
+of the record: `infra_error` when every reason is one that says nothing about the
+candidate (`infra_error`, `preempted`, or no trace at all), `run_error` when any of
+them does. The reason the budget bought nothing travels on the outcome's own
+`result` — `unscored.n` with its reason histogram and an `na` verdict per metric —
+and the `funnel_stage` records `fail` with `threshold: 1` against `observed: 0`,
+which is the one sample the stage needs and the none it got. `Unscorable::reason` is
+lossy, so `metrics::reason_counts_against_candidate` inverts it beside the mapping
+rather than as a string match in C6.
+
+Two consequences, both deliberate. C6's bandit no longer counts an `infra_error`
+against the operator arm that happened to be chosen while the environment was down —
+`OutcomeKind::counts_against_fitness` is the same test C3 uses, and charging the arm
+would retire operators for a reason that has nothing to do with variation. And the
+guard that stood in stage 3 before this was **dead**: it read
+`unscored.reason["limit_exhausted"]`, a key `metrics::extract::Unscorable::reason`
+never emits (it emits `no_verdict`, `no_sample`, `judge_unparsed`, `preempted` and
+`infra_error`), so a limit-exhausted run arrives as `no_verdict`. It is gone, which
+means **the funnel no longer produces `OutcomeKind::LimitExhausted` at all** and
+`step`'s quarantine-after-three-breaches is unreachable until a limit breach has an
+unscorable reason of its own. It was unreachable before too; it is now visibly so.
+
+**One cause, one line.** `archive_commit`'s refusal already named both records, which
+fixed what a line said and not how many there were: the decision is per candidate, so
+a population whose descriptors are all outside the spec's space, or one evaluated
+while the environment was down, still put one line per candidate per generation on
+stderr. Refusals are now grouped by `(cell, incumbent, cause)`, where the cause is
+the whole refusal with the candidate's own hash substituted out — not a summary of
+it, because C5's `Unmeasured` leads with the challenger's hash and ends with that
+candidate's unscored counts, so grouping on the message as it stands groups nothing
+while grouping on the error's variant would drop the metric and the detail. What
+collapses is therefore exactly the lines that were identical. Nothing is dropped: the
+line carries the count and then every candidate in the group, because a candidate an
+operator cannot name is one they cannot look up.
 
 ### The promotion loop, as of this work
 

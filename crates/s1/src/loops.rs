@@ -727,6 +727,65 @@ fn members_of(state: &PopulationState) -> Vec<HashId> {
     state.members().into_iter().cloned().collect()
 }
 
+/// One generation's archive refusals, grouped by cause.
+///
+/// Naming both records fixed a line that told an operator nothing; it did not fix
+/// the volume. The refusal is still decided per candidate, so a population whose
+/// descriptors are all outside the spec's space, or one evaluated while the
+/// environment was down, produces one line per candidate per generation and the
+/// cause is repeated as many times as there are members.
+///
+/// The group is `(cell, incumbent, cause)` and the **cause is the whole refusal with
+/// the candidate's own hash replaced**, not a summary of it: C5's `Unmeasured` leads
+/// with the challenger's hash and ends with that candidate's unscored counts, so
+/// grouping on the message as it stands groups nothing, while grouping on the error's
+/// variant alone would drop the metric and the detail the existing comment is there
+/// to protect. What collapses is therefore exactly the lines that were identical, and
+/// two candidates refused for genuinely different reasons still get a line each.
+///
+/// No candidate is dropped: the line carries the count and then every hash in the
+/// group, because a candidate an operator cannot name is one they cannot look up.
+#[derive(Debug, Default)]
+struct Refusals {
+    /// `(cell, incumbent, cause) -> the candidates it befell`, in insertion order
+    /// per group and in the map's order between groups, so two runs of the same
+    /// generation log the same lines.
+    groups: BTreeMap<(String, String, String), Vec<HashId>>,
+}
+
+impl Refusals {
+    fn add(
+        &mut self,
+        candidate: &HashId,
+        cell: Option<&str>,
+        incumbent: Option<&HashId>,
+        error: &agent_archive::ArchiveError,
+    ) {
+        let cause = error
+            .to_string()
+            .replace(candidate.as_str(), "the candidate");
+        let key = (
+            cell.unwrap_or("none: not held by this archive").to_owned(),
+            incumbent.map_or("nothing: the cell was empty".to_owned(), HashId::to_string),
+            cause,
+        );
+        self.groups.entry(key).or_default().push(candidate.clone());
+    }
+
+    fn report(&self, generation: u64) {
+        for ((cell, incumbent, cause), candidates) in &self.groups {
+            let names: Vec<String> = candidates.iter().map(HashId::to_string).collect();
+            eprintln!(
+                "s1: generation {generation}: {} candidate(s) were not placed in the \
+                 archive, for one cause: {cause}. The placement was into cell {cell}, \
+                 held by {incumbent}. The candidates: {}.",
+                candidates.len(),
+                names.join(", "),
+            );
+        }
+    }
+}
+
 /// The genealogy edges a loop produced, in the order it produced them.
 ///
 /// Reported for the caller to `link` rather than written here, for the same reason
@@ -1111,6 +1170,8 @@ impl crate::plugins::Archive for Loops {
         let members: Vec<HashId> = members_of(&self.state);
         let evaluation = env.evaluation.clone();
         let mut events = vec![];
+        // Refusals, grouped before anything is printed. See [`Refusals`].
+        let mut refusals = Refusals::default();
         for member in members {
             // Only what has actually been measured: registering an unscored member
             // would place it in a cell on the strength of no evidence.
@@ -1152,17 +1213,15 @@ impl crate::plugins::Archive for Loops {
                         .as_deref()
                         .and_then(|cell| archive.cell_state(cell))
                         .and_then(|state| state.elite.clone());
-                    eprintln!(
-                        "s1: generation {}: {member} was not placed in the archive: \
-                         {error}. The placement was into cell {}, held by {}.",
-                        archive.generation(),
-                        cell.as_deref().unwrap_or("none: not held by this archive"),
-                        incumbent
-                            .as_ref()
-                            .map_or("nothing: the cell was empty".to_owned(), HashId::to_string),
-                    );
+                    refusals.add(&member, cell.as_deref(), incumbent.as_ref(), &error);
                 }
             }
+        }
+        // Printed after the loop, because a count is not known until the generation
+        // has been walked. One line per distinct cause, before `end_generation`
+        // moves the number the line is stamped with.
+        if let Some(archive) = self.archive.as_ref() {
+            refusals.report(archive.generation());
         }
         // The generation boundary, because dwell and migration cadence are counted
         // in generations: a view never told one ended would make every incumbent
@@ -1550,6 +1609,62 @@ mod tests {
         };
         assert_eq!(fence.shard, "pop-1-0");
         assert_ne!(fence.shard, "pop-2-0");
+    }
+
+    fn unmeasured(candidate: &HashId, detail: &str) -> agent_archive::ArchiveError {
+        agent_archive::ArchiveError::Unmeasured {
+            unit: candidate.clone(),
+            metric: HashId::from_sha256([7; 32]),
+            detail: detail.to_owned(),
+        }
+    }
+
+    /// The flood: one line per candidate per generation, every one of them carrying
+    /// the same cause. The cause is what an operator acts on, so it is logged once
+    /// with the count and the candidates it befell.
+    #[test]
+    fn one_cause_over_a_whole_population_is_one_line() {
+        let mut refusals = Refusals::default();
+        let candidates: Vec<HashId> = (1..=4).map(|i| HashId::from_sha256([i; 32])).collect();
+        for candidate in &candidates {
+            refusals.add(
+                candidate,
+                None,
+                None,
+                &unmeasured(candidate, "the record reports 180 unscored run(s)"),
+            );
+        }
+        assert_eq!(
+            refusals.groups.len(),
+            1,
+            "the candidate's own hash is the only thing that differed: {:?}",
+            refusals.groups.keys().collect::<Vec<_>>()
+        );
+        let (key, grouped) = refusals.groups.iter().next().expect("one group");
+        assert_eq!(grouped, &candidates, "every candidate is still named");
+        assert!(
+            key.2.contains("the metric this archive selects on")
+                && key.2.contains("180 unscored run(s)"),
+            "the cause keeps the metric and the detail: {}",
+            key.2
+        );
+    }
+
+    /// And nothing is collapsed that an operator would have to act on separately.
+    #[test]
+    fn two_causes_are_two_lines() {
+        let mut refusals = Refusals::default();
+        let a = HashId::from_sha256([1; 32]);
+        let b = HashId::from_sha256([2; 32]);
+        refusals.add(&a, Some("c-1"), None, &unmeasured(&a, "no trace at all"));
+        refusals.add(&b, Some("c-1"), None, &unmeasured(&b, "4 unscored run(s)"));
+        assert_eq!(refusals.groups.len(), 2);
+        // The same cause in two cells is also two lines: the cell and the incumbent
+        // are what a dominance refusal is about.
+        let mut cells = Refusals::default();
+        cells.add(&a, Some("c-1"), Some(&b), &unmeasured(&a, "same"));
+        cells.add(&b, Some("c-2"), Some(&a), &unmeasured(&b, "same"));
+        assert_eq!(cells.groups.len(), 2);
     }
 
     fn population() -> agent_contracts::types::Population {
