@@ -51,7 +51,9 @@ nobody serves.
 Where the dev binary has nothing to serve — `promotions.json` is honestly empty,
 because `--dev` runs no search — the one case the rule is about is composed in
 `support/s1.js` out of the golden shape, in one place, so there is one thing to
-delete when a seeded fixture binary exists.
+delete when the generator can produce it. A seeded node does not settle this: the
+loop runs, and the deterministic fake still proposes nothing (see the live tier
+below), so the promotion queue is empty there too.
 
 A test that records a rule the UI cannot satisfy yet is marked `test.fixme` with one
 line naming what is missing. A failing expectation recorded is worth more than a test
@@ -64,45 +66,51 @@ Overview read through `stores/resource.js` and `components/Panel.svelte` instead
 are held to that line as passing tests rather than recorded ones; the port off
 `Fetch.svelte` is what the rest are waiting on.
 
-## What the live tier needs, and why it is not here yet
+## The live tier, and what it can actually assert
+
+```sh
+deploy/dev/seeded-s1.sh /var/tmp/agent-run --import-only
+./target/release/agent-s1 --config /var/tmp/agent-run/s1.toml &
+./target/release/agent-s1-telemetry-fixture /var/tmp/agent-run/s1.toml
+npm run test:e2e:live
+```
 
 `agent-s1 --dev <dir>` sets `search: None`. A bare dev binary therefore has **no
 population, no archive, no campaign, no promotion queue and no deployments**: the
 search is off unless configured, because a generation spends real money. Pointed at
-one, a live test can check that a view loads, that `/healthz` answers and that an
-unauthenticated read is refused — and nothing else. Every rule worth testing needs
-state the dev binary does not have.
+one, a live test could check that a view loads, that `/healthz` answers and that an
+unauthenticated read is refused — and nothing else.
 
-`live/smoke.spec.js` holds the tier as four `@live` tests, each `fixme` with the
-reason it cannot run yet. The last of them is the one thing the mocked tier cannot
-check: a refusal from the **real** authoriser rather than an intercepted 403.
+Three things had to exist before the tier could be more than that, and **all three
+now do**:
 
-Three things had to exist before the `@live` tier could be more than a smoke test.
-**Two of them now do.**
-
-1. ~~A `fixture.toml` with a `[search]` section~~ — `deploy/dev/seeded-s1.sh` renders
-   one and starts the binary under it, so the loop runs and produces a population, an
-   archive and proposals. See `deploy/dev/README.md`.
-2. ~~A seed import~~ — the same script imports `seeds/` first, so the archive and the
-   promotion queue fill from a known set rather than from whatever an evolutionary
-   loop reached while the test clock ran.
-3. **A Rust fixture binary that posts signed telemetry** to `POST /telemetry`, which
-   is how members, capacity series and live fitness come to exist at all. **Still
-   missing, and still the thing that blocks the tier.** Envelope signing stays in
-   Rust: it needs `agent_core::canon::hash(DomainTag::Manifest, …)` plus an HMAC over
-   `envelope::signing_bytes`, and `obs/src/sink.rs` checks that `envelope_id` equals
-   its own hash, so a JS reimplementation would be a maintenance trap.
-
-A caution for whoever wires the tier up: a config with no `[[connections]]` block
-starts cleanly and then fails a generation later, because nothing can dispatch and
-every run is unscorable. The script writes the in-process fake connection, which
-needs no credentials and reaches no network; a hand-written config is where this
-goes wrong.
+1. A `fixture.toml` with a `[search]` section — `deploy/dev/seeded-s1.sh` renders
+   one and starts the binary under it, so the loop runs and produces a population
+   and an archive. It also renders the web root, so the node serves the interface
+   rather than running headless. See `deploy/dev/README.md`.
+2. A seed import — the same script imports `seeds/` first, so the archive fills from
+   a known set rather than from whatever an evolutionary loop reached while the test
+   clock ran.
+3. A Rust fixture binary that posts signed telemetry —
+   `agent-s1-telemetry-fixture`, a `[[bin]]` on `agent-s1` behind the `dev-fixture`
+   feature so no ordinary build produces it. Members, the capacity series and live
+   fitness are a projection of a `TelemetryEnvelope` and of nothing else
+   (`crates/s1/src/readmodel.rs`), so no generation and no import makes one exist.
 
 **Envelope signing stays in Rust.** It is never reimplemented in JS, not even for a
 test: a second implementation of the signing rule is a second rule, and the moment
-they disagree the test is the thing that is wrong. The fixture binary signs; the
-test posts nothing it did not get from the binary.
+they disagree the test is the thing that is wrong. `envelope_id` is
+`canon::hash(DomainTag::Manifest, …)` over the envelope without `sig` and without
+`envelope_id`, the signature is an HMAC over `envelope::signing_bytes` of the same
+view, and `obs/src/sink.rs` re-derives the id and refuses an envelope whose own id
+does not match. The fixture binary signs; the tests post nothing.
+
+The fixture takes the instance key, the bind address and the member hashes out of
+the config the node was started on, so nothing is passed twice and allowed to
+disagree. Its numbers are deterministic in the window index — which is why
+the capacity test asserts `1620ms`, the sixth window's observed p99, rather than
+only that a series rendered: a series that stopped folding after the first envelope
+would pass the weaker assertion.
 
 The four dev tokens are **literals**, not scraped from stdout:
 
@@ -113,6 +121,53 @@ dev-approver-token
 dev-admin-token
 ```
 
-Which is also why a live run cannot produce a refusal to look at except by holding a
-lower role than the route's action requires — useful, and far narrower than what the
-mocked tier can ask for.
+Which is also how a live run produces a refusal to look at: by holding a lower role
+than the route's action requires. A viewer clicking **Drain everything** is refused
+by `Principal::authorize` comparing `Role::Viewer` against
+`Action::EngageKillSwitch`, and that is the one thing the mocked tier cannot
+check — everywhere else a 403 says what the test's author wanted it to say. It also
+leaves the node as it found it, because a refused mutation changed nothing.
+
+Three things to know before blaming a flake on the tier.
+
+**It runs serially**, unlike the mocked tier. Six browsers against one dev node is
+a load test: each holds an `/events/subscribe` connection open while the node runs
+a generation every second with four run workers, and what that produced was four
+tests timing out on pages that had in fact rendered. Serially the same six pass
+with no retry in 1.4 minutes.
+
+**The `live` timeout is 90s**, against the mocked tier's 20s, because a live read
+waits on a fold the writer has not published yet and the views poll on a 15s floor.
+
+**The node is slow while it is working**, and the tier is the first thing that
+measured it. `GET /archive` costs 1-15ms at the first commit, 10s after a few
+minutes of generations and 17s at generation 60 on this laptop. Loading the page
+itself took 37s in one serial run — the same run in which two trivial assertions
+cost 2.4s — which is request latency, not rendering: `Service` is behind one mutex
+and the search loops hold it, so a read queues behind whatever generation is
+running. Both are the service's own characteristics, worth fixing on their own
+account, and the tier's timeout accommodates them rather than hiding them.
+
+A caution for whoever extends the tier: a config with no `[[connections]]` block
+starts cleanly and then fails a generation later, because nothing can dispatch and
+every run is unscorable. The recipe writes the in-process fake connection, which
+needs no credentials and reaches no network; a hand-written config is where this
+goes wrong.
+
+### What is still `fixme`, and why
+
+- **A member's live fitness on screen.** The envelope is pushed and folded —
+  `GET /deployments/{root}/members` answers it — but the client cannot reach that
+  route: `lib/api/routes.js` percent-encodes the bundle hash into the path and S1
+  matches the raw request target, so the colon arrives as `%3A` and the hash does
+  not parse. `curl` with a literal colon answers 200 and with `%3A` answers 400
+  `bad_request`. Every route carrying a hash in its path is affected. The live tier
+  found this; the mocked tier cannot, because it intercepts by URL pattern and never
+  sends the request.
+- **Approving a promotion.** The seeded loop proposes nothing:
+  `agent_optimizer::proposal::check` wants a candidate that clears the floor, sits
+  on the front, is no worse than the incumbent and has been stable for three
+  generations across three swarm variations, and sixty generations of the
+  deterministic fake produced none. So the queue is empty and there is no Approve
+  button. The refusal *rule* is covered by the kill-switch test; what is uncovered
+  is the four-eyes path specifically.

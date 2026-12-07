@@ -31,6 +31,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
+      # `--all-targets` does not enable features, so the telemetry fixture — which
+      # is behind `dev-fixture` precisely so no ordinary build produces it — is a
+      # file the line above does not see. Linted and tested here instead, because a
+      # dev tool nothing checks is a dev tool that stops compiling unnoticed.
+      - run: cargo clippy -p agent-s1 --features dev-fixture --all-targets
+      - run: cargo test -p agent-s1 --features dev-fixture --bin agent-s1-telemetry-fixture
       # The browser tier's mocks are only worth anything if they answer what the
       # service answers. This test is what pins them to it, and it needs nothing
       # the lines above have not already built.
@@ -106,9 +112,11 @@ jobs:
           if-no-files-found: ignore
 
   # The live tier runs the same browser against the real binary serving the real
-  # build, which is the only thing that catches an asset path or an auth header
-  # that only the dev proxy was making work. It is a smoke test and must not become
-  # the suite: it runs on master and, on a pull request, only when `web/` or
+  # build, which is the only thing that catches an asset path, an auth header or a
+  # path encoding that only the dev proxy or an interception was making work. It is
+  # no longer a smoke test — it reads a seeded population, an archive, a telemetry
+  # projection and the real authoriser's refusal — but it must still not become the
+  # suite: it runs on master and, on a pull request, only when `web/` or
   # `crates/s1/` changed. This job decides that, because a workflow-level `paths:`
   # filter would gate the whole file.
   scope:
@@ -142,14 +150,21 @@ jobs:
     needs: [workspace, scope]
     if: needs.scope.outputs.live == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 15, not 10: the tier runs serially against one node — six browsers holding
+    # six event streams open while a generation runs every second was a load test,
+    # not a smoke tier — and a live read waits on a fold rather than on an
+    # interception. A serial run measured 1.4 minutes; the margin is for the node
+    # being slower under a runner than under a laptop.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: cargo build -p agent-s1
+      # Before the config is rendered, because the recipe takes the web root as an
+      # argument and `agent-s1` serves `UNBUILT_PAGE` where there is no build, so a
+      # tier run before the build would be asserting against a static apology.
       - name: Build the interface
         working-directory: web
         run: |
@@ -157,20 +172,36 @@ jobs:
           npm run build
       - run: npx playwright install --with-deps chromium
         working-directory: web
-      # The dev profile needs nothing external, and `AGENT_S1_WEB_ROOT` is what
-      # makes the binary serve the build that was just produced rather than the
-      # "not built yet" page.
-      - name: Start S1 over the build
-        env:
-          AGENT_S1_WEB_ROOT: ${{ github.workspace }}/web/dist
+      # `--dev` is not enough: it sets `search: None`, so the node has no
+      # population, no archive and no promotion queue, and the tier could only
+      # assert that a view loads. The script verifies the seed set, imports it,
+      # renders the config — `[search]`, the web root and `[auth].instance_keys` —
+      # and prints the two commands below. `--debug` because the `workspace` job
+      # filled the cache with the dev profile and a release build would be a full
+      # rebuild inside this job's ten minutes.
+      - name: Seed a data directory and render the config
+        run: deploy/dev/seeded-s1.sh "$RUNNER_TEMP/s1" --import-only --debug
+      # Members, the capacity series and live fitness are a projection of a signed
+      # telemetry envelope and of nothing else, so the fixture is what makes two of
+      # the tier's views have anything in them. It waits for the node itself, which
+      # is why there is no curl loop here any more.
+      - name: Start the node and push telemetry
         run: |
-          mkdir -p "$RUNNER_TEMP/s1"
-          ./target/debug/agent-s1 --dev "$RUNNER_TEMP/s1" &
+          ./target/debug/agent-s1 --config "$RUNNER_TEMP/s1/s1.toml" &
+          ./target/debug/agent-s1-telemetry-fixture "$RUNNER_TEMP/s1/s1.toml"
+          # The archive is committed by the writer tick, not by start-up, and the
+          # interface polls it every 15s — so a tier started before the first
+          # commit would wait out a poll inside a test's own timeout and fail as a
+          # browser timeout. Waited for here instead, where the failure says which
+          # thing did not happen.
           for _ in $(seq 1 60); do
-            curl -sf http://127.0.0.1:8080/healthz >/dev/null && exit 0
+            if curl -sf -H 'authorization: Bearer dev-viewer-token' \
+                http://127.0.0.1:8080/archive | grep -q '"elite"'; then
+              exit 0
+            fi
             sleep 1
           done
-          echo "s1 did not answer /healthz within 60s" >&2
+          echo "no cell held an elite within 60s of the first generation" >&2
           exit 1
       - run: npm run test:e2e:live
         working-directory: web

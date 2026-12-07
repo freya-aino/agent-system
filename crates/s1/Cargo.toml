@@ -16,6 +16,15 @@ default = []
 postgres = ["agent-store/postgres"]
 s3 = ["agent-store/s3"]
 qdrant = ["agent-store/qdrant"]
+# The telemetry fixture target, off by default so no ordinary build of this crate —
+# release included — produces a binary that pushes numbers nobody measured. It is
+# built on purpose by `deploy/dev/seeded-s1.sh` and by CI's `web-live` job.
+#
+# The cost is that `cargo clippy --workspace --all-targets` does not see the file,
+# because `--all-targets` does not enable features. CI therefore runs
+# `cargo clippy -p agent-s1 --features dev-fixture --all-targets` as its own step,
+# and so should anyone changing it.
+dev-fixture = []
 
 [dependencies]
 agent-contracts.workspace = true
@@ -65,3 +74,12 @@ agent-seeds.workspace = true
 [[bin]]
 name = "agent-s1"
 path = "src/bin/s1.rs"
+
+# The dev-only telemetry fixture. Members, the capacity series and live fitness are
+# a projection of a telemetry envelope and of nothing else, so without this the
+# scripted dev node has a population and two empty views. Its own module header
+# argues why it is a target on this crate rather than a crate of its own.
+[[bin]]
+name = "agent-s1-telemetry-fixture"
+path = "src/bin/telemetry-fixture.rs"
+required-features = ["dev-fixture"]

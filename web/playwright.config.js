@@ -59,10 +59,26 @@ export default defineConfig({
     {
       name: 'live',
       grep: /@live/,
+      // Serial, unlike the mocked tier. Six browsers against one dev node is a
+      // load test: each holds an `/events/subscribe` connection open while the
+      // node is also running a generation every second with four run workers, and
+      // what that produced was four tests timing out on a page that had in fact
+      // rendered. The mocked tier parallelises because every response there is
+      // intercepted and nothing contends.
+      fullyParallel: false,
       // One retry, and one only: against a real binary a read can race the
       // projection that answers it. A second retry would start hiding a flake
       // that is really a bug.
       retries: 1,
+      // Four and a half times the mocked tier's 20s, and measured rather than
+      // guessed: a live read waits on a fold the writer has not published yet, the
+      // views poll on a 15s floor, and `GET /archive` gets slower as the log grows
+      // — 1-15ms at the first commit, 10s after a few minutes of generations, 17s
+      // at generation 60 (see tests/README.md). The slowest test observed was 37s
+      // against a node three minutes old. An interception can be instant; a
+      // projection folded out of a growing log cannot, and a shorter timeout would
+      // only move that into a failure message that named the browser.
+      timeout: 90_000,
       use: {
         baseURL: 'http://127.0.0.1:8080',
         trace: 'retain-on-failure',
