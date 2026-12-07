@@ -609,7 +609,6 @@ mod tests {
         assert_eq!(Route::parse("PUT", "/experiments"), Route::NotFound);
     }
 
-
     /// A path segment that was percent-encoded is the same route as the one that
     /// was not, and the asset fallback still sees what the caller wrote.
     ///
@@ -629,7 +628,10 @@ mod tests {
         for (raw, enc) in [
             (format!("/units/{hash}"), format!("/units/{encoded}")),
             (format!("/lineages/{hash}"), format!("/lineages/{encoded}")),
-            (format!("/promotions/{hash}"), format!("/promotions/{encoded}")),
+            (
+                format!("/promotions/{hash}"),
+                format!("/promotions/{encoded}"),
+            ),
             (
                 format!("/deployments/{hash}/members"),
                 format!("/deployments/{encoded}/members"),
