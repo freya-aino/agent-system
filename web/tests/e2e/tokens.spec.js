@@ -47,11 +47,6 @@ function sources(dir = '') {
 // where they belong: `Archive.svelte` sizes its facet plates with them.
 const LOCAL = new Set(['--cols', '--px', '--py'])
 
-// The same defect, in a file this change does not own. `views/Promotions.svelte` is
-// being ported in a concurrent worktree and its `--muted` and `--chip` are that
-// port's to fix; naming it here is how the exception stays an exception.
-const NOT_OURS = ['views/Promotions.svelte']
-
 /** The undefined names one file asks for. */
 function undefinedTokens(file, known) {
   const text = readFileSync(new URL(file, SRC), 'utf8')
@@ -59,23 +54,18 @@ function undefinedTokens(file, known) {
   return asked.filter((name) => !known.has(name) && !LOCAL.has(name))
 }
 
+// **No file is excepted.** `views/Promotions.svelte` was, while a concurrent
+// worktree ported it and its `--muted` and `--chip` were that port's to fix; the
+// port landed, so the exception list is gone and this one test is the whole sweep.
 test('every token a component asks for is one tokens.css defines', () => {
   const known = defined()
   /** @type {Record<string, string[]>} */
   const missing = {}
   for (const file of sources()) {
-    if (NOT_OURS.includes(file)) continue
     const absent = undefinedTokens(file, known)
     if (absent.length) missing[file] = Array.from(new Set(absent))
   }
   expect(missing).toEqual({})
-})
-
-test.fixme('and no file is excepted from that sweep', () => {
-  // Missing: `views/Promotions.svelte` still asks for `--muted` and `--chip`. When
-  // that port lands, `NOT_OURS` empties and this replaces the test above.
-  const known = defined()
-  for (const file of NOT_OURS) expect(undefinedTokens(file, known)).toEqual([])
 })
 
 test('a distribution annotates its figure rather than repeating its weight', async ({

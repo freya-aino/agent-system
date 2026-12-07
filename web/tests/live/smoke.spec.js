@@ -39,14 +39,15 @@ test('@live a read without a token is refused, and the refusal is rendered', asy
   // No token at all, and the view under test is one whose first read is
   // authenticated: `/healthz` is public and answers first, so asserting on the
   // page as a whole would be asserting on which of the two landed first. The
-  // refusal rendered here is the one `Fetch.svelte` was handed by `/deployments`.
+  // refusal rendered here is the one `components/Refusal.svelte` was handed by
+  // `/deployments`, through the `Panel` that read it.
   await page.goto('/#/members')
-  const refusal = page.locator('main p.error').first()
-  await expect(refusal).toContainText('this route needs a token')
+  const refusal = page.locator('main .refusal').first()
+  await expect(refusal.locator('.detail')).toContainText('this route needs a token')
   // The status, as the service set it. A 401 is not retryable and no retry is
   // offered, which is rule 3's other half.
-  await expect(refusal).toContainText('401')
-  await expect(page.locator('main p.error button')).toHaveCount(0)
+  await expect(refusal.locator('.status')).toHaveText('HTTP 401')
+  await expect(refusal.getByRole('button', { name: /retry/i })).toHaveCount(0)
 })
 
 test('@live the live feed delivers the events the seeded node wrote', async ({ page }) => {
@@ -187,23 +188,28 @@ test('@live the real authoriser refuses an act above the caller role, and it is 
   // state: there is nothing to seed, and the refusal means nothing is engaged
   // either, so the test leaves the node exactly as it found it.
   await as(page, VIEWER)
-  await page.goto('/#/experiments')
-  const drain = page.getByRole('button', { name: 'Drain everything' })
+  await page.goto('/#/safety')
+  const engage = page.getByRole('button', { name: 'Engage this kill switch' })
   // Enabled before the click, because no permission is guessed client-side: the
   // request is sent and the refusal is rendered. A control greyed out by role would
   // make this assertion impossible and the refusal invisible.
-  await expect(drain).toBeEnabled()
+  await expect(engage).toBeEnabled()
   const refused = page.waitForResponse(
     (response) => response.url().endsWith('/killswitch') && response.request().method() === 'POST',
   )
-  await drain.click()
+  await engage.click()
   const response = await refused
   expect(response.status()).toBe(403)
   // The service names the role it needs, in a field, rather than leaving the UI to
   // parse it out of prose.
   expect((await response.json()).error.needs).toBe('operator')
-  // And what is on screen is what the service wrote, not a rephrasing of it.
-  await expect(page.locator('main p.error').first()).toContainText('needs operator')
+  // And what is on screen is what the service wrote, not a rephrasing of it. The
+  // mutation's error reaches `Refusal.svelte` now, so the status and the role are
+  // fields on the page rather than a sentence: a viewer and an overloaded queue are
+  // told apart here, which `p.error` could not do.
+  await expect(page.locator('.refusal .detail')).toContainText('needs operator')
+  await expect(page.locator('.refusal .status')).toHaveText('HTTP 403')
+  await expect(page.locator('.refusal .needs')).toContainText('operator')
 })
 
 test.fixme(

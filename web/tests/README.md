@@ -49,7 +49,7 @@ on purpose, and a running system produces almost none of them on demand.
 
 | Spec | What it holds the UI to |
 |---|---|
-| `refusal.spec.js` | Rules 3 and 5. For every mutation: the control was enabled before the click, the request was really sent, the refusal is rendered as the service wrote it, and a retry is offered only where the service said `retryable`. |
+| `refusal.spec.js` | Rules 3 and 5. For every mutation: the control was enabled before the click, the request was really sent, the refusal is rendered as the service wrote it, and a retry is offered only where the service said `retryable`. **Every row is an assertion**; the `renders` flag and its six `fixme`s are gone with `Fetch.svelte`. |
 | `evidence.spec.js` | Rules 1 and 6. No figure without its `n`, a thin `n` marked, a gate with no result still a row, and a withheld value absent rather than `0`. |
 | `idempotency.spec.js` | One key per intent, so a double click cannot act twice. |
 | `feed.spec.js` | Unnamed frames are received, `lagged` is a boundary and not a gap, a reconnect resumes from the cursor, and the indicator tells a quiet system from a broken feed. |
@@ -61,6 +61,9 @@ on purpose, and a running system produces almost none of them on demand.
 | `promotion-detail.spec.js` | The first of the four acts. Live and inbound evidence apart, each statistic with its `n`, a thin `n` marked in a channel that is not hue, `blocked_by` as the service worded it, who proposed it — and the proposer's own Approve still live and still sent. |
 | `lineage.spec.js` | Rule 7 upward and downward. The lineage parent is not drawn like a recombination parent, the depth-1 read says it is depth 1, and a childless Unit is absent rather than zero. |
 | `unit.spec.js` | Rule 2. No payload view for any role including admin, said rather than omitted, and every hash on the page links on. |
+| `experiments.spec.js` | The fourth act. A run can be started from the interface **at all** — `POST /experiments` had no caller — and the four things that must precede the click: the reservation as `replicates × max_cost` rather than the field, the account's headroom with an unbounded dimension absent, whether a soft cap is already crossed, and the two hashes the run is reproducible from. Plus the half-success: an experiment that exists with its jobs refused. |
+| `budgets.spec.js` | The three shapes `GET /budgets` has so that a view cannot lie: a cap dimension of `0` is unbounded and its headroom absent, an all-time account's `null` window is not the epoch, and an overrun is published as the overrun rather than clamped. And `settled`/`reserved`/`committed` as three claims, so money in flight does not read as money gone. |
+| `safety.spec.js` | The third act. All four scopes reachable — only `global` was — with what is in flight inside the chosen scope as depth **and reserved cost**, a bundle scope absent with its reason rather than zero, the engagement history saying it is the latest per scope, and the release control live for an operator with the admin the service needs named beside it. Also the direction contract's clause as a rendering claim: an unmeasured scope is drawn outside the red/amber/green scale, not as a fourth colour on it. |
 
 Fixtures in `fixtures/*.json` are **golden**: a Rust test generates them from the
 service's own types and overwrites them. Any file still carrying a `_note` is a
@@ -77,22 +80,28 @@ below), so the promotion queue is empty there too.
 
 A test that records a rule the UI cannot satisfy yet is marked `test.fixme` with one
 line naming what is missing. A failing expectation recorded is worth more than a test
-quietly not written. As of this writing that is: the `code`, status and `needs` of a
-refused **mutation**, and a retry on a retryable one, for every control except
-approve and reject — `PromotionDetail.svelte` hands its mutation's error to
-`Refusal.svelte` and offers the retry where the service said `retryable`, which is
-why those rows are tests now; the rest still print `error.message`. And the "a fold
-of the log, as of …" line on the views still reading through `Fetch.svelte` — the
-only place that knows when a load returned, and it does not pass the moment to its
-slot. Archive, Overview, Campaigns, Audit, Promotions, Live members, Allocation,
-Capacity and the three per-subject views read through `stores/resource.js` and
-`components/Panel.svelte` instead, and are held to that line as passing tests rather
-than recorded ones — `projection.spec.js` marks those rows `folds`. Only
-`Operations.svelte` is still waiting on the port.
+quietly not written.
 
-One recorded expectation came off that list: the live window now says it is a
-1000-event window before it has fallen behind, which is the only moment saying so is
-useful. It is a passing test in `projection.spec.js`.
+**One is left, and it is the only one.** `projection.spec.js` records that the
+promotion queue does not say it is a page of a store: `READ_PAGE = 1000`, and
+`Promotions.svelte` presents the queue as everything waiting.
+
+Three came off the list with this change, and all three were the same cause —
+`lib/Fetch.svelte`, the one place that knew when a load returned and did not pass the
+moment to its slot:
+
+- **The `code`, the status and `needs` of a refused mutation, and a retry on a
+  retryable one.** Every control in `refusal.spec.js` hands its error to
+  `components/Refusal.svelte` now, so all three assertions are made for every row.
+  `Fetch.svelte`'s mutation outcome was one line of text with no control on it, which
+  presented a 429 and a 403 identically.
+- **The "a fold of the log, as of …" line on every panel.** `Operations.svelte` was
+  the last view on `Fetch.svelte`; it is now Experiments, Budgets and Safety, each
+  reading through `stores/resource.js` and rendering in `components/Panel.svelte`.
+  `Fetch.svelte` is deleted, so no view can be in that position again.
+- **`tokens.spec.js`'s exception list.** `views/Promotions.svelte` was excepted from
+  the undefined-token sweep while a concurrent worktree ported it; the port landed,
+  the list is empty, and the one sweep is the whole test.
 
 Two reads have no golden file and cannot have one yet: `/lineages/{root}` and
 `/units/{hash}` are served by the HTTP layer out of C4 rather than by

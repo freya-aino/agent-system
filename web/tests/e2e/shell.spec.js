@@ -32,7 +32,9 @@ const VIEWS = [
   ['#/promotions', 'Promotions'],
   ['#/allocation', 'Allocation'],
   ['#/capacity', 'Capacity'],
-  ['#/experiments', 'Operations'],
+  ['#/experiments', 'Experiments'],
+  ['#/budgets', 'Budgets'],
+  ['#/safety', 'Safety'],
   ['#/audit', 'Audit'],
 ]
 
