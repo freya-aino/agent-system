@@ -40,7 +40,7 @@ test('@live a read without a token is refused, and the refusal is rendered', asy
   // authenticated: `/healthz` is public and answers first, so asserting on the
   // page as a whole would be asserting on which of the two landed first. The
   // refusal rendered here is the one `Fetch.svelte` was handed by `/deployments`.
-  await page.goto('/#swarms')
+  await page.goto('/#/members')
   const refusal = page.locator('main p.error').first()
   await expect(refusal).toContainText('this route needs a token')
   // The status, as the service set it. A 401 is not retryable and no retry is
@@ -75,7 +75,7 @@ test('@live the archive is a fold of the log, and every figure carries its n', a
   page,
 }) => {
   await as(page, OPERATOR)
-  await page.goto('/#archive')
+  await page.goto('/#/archive')
   // Rule 4, against a projection that really is one: the panel says what it is a
   // fold of and when it was read, and the service's own `rebuilt` flag decides
   // whether it also says it is a window.
@@ -101,7 +101,7 @@ test('@live the capacity series is the windows the fixture pushed, against its t
   page,
 }) => {
   await as(page, OPERATOR)
-  await page.goto('/#capacity')
+  await page.goto('/#/capacity')
   // The number is the fixture's last window — `900 + 6 * 120` ms — on purpose: a
   // test that only checked "a series rendered" would pass against a projection
   // that had stopped folding after the first envelope. The coupling is to a binary
@@ -114,41 +114,66 @@ test('@live the capacity series is the windows the fixture pushed, against its t
   await expect(page.getByText('slo_margin').first()).toBeVisible()
 })
 
-test.fixme(
-  '@live a member and a candidate are shown with their n, and a thin n is marked',
-  async ({ page }) => {
-    // Missing: a reachable route. `GET /deployments/{root}/members` answers 400
-    // when the client calls it, because `lib/api/routes.js` percent-encodes the
-    // bundle hash into the path and S1 matches the raw request target, so the
-    // colon arrives as `%3A` and the hash does not parse:
-    //
-    //     curl .../deployments/sha256:fefe…fe/members    -> 200
-    //     curl .../deployments/sha256%3Afefe…fe/members  -> 400 bad_request
-    //                                                       "bad request at hash"
-    //
-    // This tier found it, which is what it is for: the mocked tier intercepts by
-    // URL pattern and never sends the request, so an encoding the service refuses
-    // is invisible there. Every route with a hash in its path is affected — a
-    // deployment's members and functions, a lineage, a Unit, a promotion — so most
-    // of the interface cannot reach the service it is served by.
-    //
-    // Whose fix it is, is the open question: one side must percent-decode a path
-    // segment, and neither `web/src/` nor `crates/s1/src/api.rs` is this change's
-    // ground. Recorded here rather than worked around, because a test that called
-    // the route with an unencoded hash would pass against a client nobody uses.
-    //
-    // The envelope this asserts on is already pushed and already folded — the
-    // capacity test above reads the same windows — so this test turns green on the
-    // decoding fix alone.
-    await as(page, OPERATOR)
-    await page.goto('/#swarms')
-    await expect(page.locator('.dist .n', { hasText: 'n=120' }).first()).toBeVisible()
-    const thin = page.locator('.dist .n.thin')
-    await expect(thin.first()).toHaveText('n=12')
-    await expect(page.getByRole('heading', { name: 'Serving' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Internal cohort' })).toBeVisible()
-  },
-)
+test('@live a member and a candidate are shown with their n, and a thin n is marked', async ({
+  page,
+}) => {
+  // The numbers are the telemetry fixture's, signed and folded: an incumbent on 120
+  // samples serving clients, and a candidate on 12 being measured as internal work.
+  // A thin `n` is marked, which is rule 1's second half — the reader's confidence
+  // should track the evidence rather than the rendering.
+  //
+  // This was recorded as missing for as long as the client could not reach the
+  // route: `lib/api/routes.js` percent-encodes the bundle hash into the path and
+  // S1 matched the raw request target, so `sha256%3A…` did not parse and
+  // `GET /deployments/{root}/members` answered `400 bad_request "bad request at
+  // hash"`. `Route::parse` percent-decodes each segment now, and the envelope this
+  // asserts on was already pushed and already folded.
+  await as(page, OPERATOR)
+  await page.goto('/#/members')
+  await expect(page.locator('.dist .n', { hasText: 'n=120' }).first()).toBeVisible()
+  const thin = page.locator('.dist .n.thin')
+  await expect(thin.first()).toHaveText('n=12')
+  await expect(page.getByRole('heading', { name: 'Serving' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Internal cohort' })).toBeVisible()
+})
+
+test('@live a hash from the real node reaches the Unit and Lineage views', async ({ page }) => {
+  // The one class of bug the mocked tier cannot see, on the two views that live or
+  // die on it. `lib/api/routes.js` percent-encodes the hash into the path, so the
+  // colon leaves the browser as `%3A`; S1 matched the raw request target and
+  // refused the segment as "not a hash", which made every route carrying a hash —
+  // a Unit, a lineage, a promotion, a deployment's members — unreachable from the
+  // client it is served by. A mock answers by URL pattern and never sends the
+  // request, so there the encoding is invisible.
+  //
+  // The hash is the node's own: an archive cell's elite, out of a search that
+  // really ran. A literal would be a test about a string this file chose.
+  await as(page, OPERATOR)
+  await page.goto('/#/archive')
+  const held = page.locator('button.c.held').first()
+  await expect(held).toBeVisible({ timeout: 20_000 })
+  await held.click()
+  const elite = await page.locator('aside.detail code[title]').first().getAttribute('title')
+  expect(elite).toMatch(/^sha256:[0-9a-f]{64}$/)
+
+  // The request as the client really sends it, which is the half that was in
+  // question: encoded, and answered by the route it names.
+  const answered = page.waitForResponse((response) => response.url().includes('/units/'))
+  await page.goto(`/#/units/${elite}`)
+  const response = await answered
+  expect(response.url()).toContain('%3A')
+  expect(response.status()).toBe(200)
+  // And the view rendered the object rather than a refusal. Rule 2 is stated on
+  // every Unit, so this line is on screen exactly when the read succeeded.
+  await expect(page.locator('.rule2')).toContainText('for any role including admin')
+  await expect(page.locator('.hash code')).toHaveText(elite)
+
+  // The same hash, upward. An elite the search produced has a lineage; a seed's own
+  // root has none, and the view says which rather than drawing an empty parent.
+  await page.goto(`/#/lineages/${elite}`)
+  await expect(page.locator('main h1')).toHaveText('Lineage')
+  await expect(page.locator('main .projection')).toContainText('descendants to 1 hop')
+})
 
 test('@live the real authoriser refuses an act above the caller role, and it is rendered', async ({
   page,
@@ -162,7 +187,7 @@ test('@live the real authoriser refuses an act above the caller role, and it is 
   // state: there is nothing to seed, and the refusal means nothing is engaged
   // either, so the test leaves the node exactly as it found it.
   await as(page, VIEWER)
-  await page.goto('/#operations')
+  await page.goto('/#/experiments')
   const drain = page.getByRole('button', { name: 'Drain everything' })
   // Enabled before the click, because no permission is guessed client-side: the
   // request is sent and the refusal is rendered. A control greyed out by role would
@@ -200,7 +225,7 @@ test.fixme(
     // enqueue a proposal — and the second would be a fixture standing in for the
     // thing under test, which is why this is recorded rather than faked.
     await as(page, OPERATOR)
-    await page.goto('/#promotions')
+    await page.goto('/#/promotions')
     const approve = page.getByRole('button', { name: 'Approve', exact: true }).first()
     await expect(approve).toBeEnabled()
     await approve.click()

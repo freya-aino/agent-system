@@ -141,6 +141,19 @@ by `Principal::authorize` comparing `Role::Viewer` against
 check — everywhere else a 403 says what the test's author wanted it to say. It also
 leaves the node as it found it, because a refused mutation changed nothing.
 
+**Every `goto` here uses the router table's own pattern**, leading slash and all:
+`#/members`, `#/experiments`. `#swarms` and `#operations` worked only while the
+shell sliced the hash and fell through a `?? views[0]`, so after the table was
+adopted two of these tests navigated to `Unrouted` and asserted against a page that
+was not the one they named.
+
+**The tier is the only place one class of bug is visible.** The mocked tier answers
+by URL pattern and never sends the request, so a path the real service would refuse
+passes there. That is how `sha256%3A…` — `routes.js` percent-encodes the hash and
+S1 matched the raw request target — went unseen until a live run, and why there is a
+test taking a hash off the archive page and following it into the Unit and Lineage
+views.
+
 Three things to know before blaming a flake on the tier.
 
 **It runs serially**, unlike the mocked tier. Six browsers against one dev node is
