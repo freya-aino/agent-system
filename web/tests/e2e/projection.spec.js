@@ -15,13 +15,13 @@ import { fixture, mockS1, openView, openFeed } from '../support/s1.js'
 // Every panel a view renders, with the heading that identifies it.
 const PANELS = [
   { view: 'served', heading: 'Served surface' },
-  { view: 'swarms', heading: 'Serving' },
-  { view: 'swarms', heading: 'Internal cohort' },
+  { view: 'members', heading: 'Serving' },
+  { view: 'members', heading: 'Internal cohort' },
   { view: 'promotions', heading: 'Promotion queue' },
   { view: 'allocation', heading: 'In force' },
   { view: 'capacity', heading: 'Capacity and latency' },
-  { view: 'operations', heading: 'Queue' },
-  { view: 'operations', heading: 'Budgets' },
+  { view: 'experiments', heading: 'Queue' },
+  { view: 'experiments', heading: 'Budgets' },
 ]
 
 for (const panel of PANELS) {
@@ -43,12 +43,15 @@ for (const panel of PANELS) {
   )
 }
 
-test.fixme('the capacity series says it is a 240-sample window', async ({ page }) => {
-  // Missing: `CAPACITY_WINDOW = 240`. The chart draws whatever the response holds
-  // and reads as the deployment's whole life.
+test('the capacity series says it is a 240-sample window', async ({ page }) => {
+  // `CAPACITY_WINDOW = 240`. The chart drew whatever the response held, which is
+  // the ring's contents and read as the deployment's whole life.
   await mockS1(page)
   await openView(page, 'capacity')
   await expect(page.locator('main')).toContainText(/the last 240 samples/)
+  // And how much of the window it has: the golden fixture carries one sample, and a
+  // series of one drawn without that count is the same picture as a series of 240.
+  await expect(page.locator('main')).toContainText(/1 of the last 240 samples/)
 })
 
 test.fixme('the event strip says it is a 1000-event window', async ({ page }) => {
