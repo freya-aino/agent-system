@@ -17,7 +17,9 @@
 
 use std::collections::VecDeque;
 
-use agent_contracts::store::{DataOp, DataPredicate, EventFilter, SeqRange, TsRange};
+use agent_contracts::store::{
+    DataOp, DataPredicate, EventFilter, Order, PageRequest, SeqRange, TsRange, Zone,
+};
 use agent_contracts::trace_event::{Actor, Event};
 use agent_contracts::types::Timestamp;
 use serde_json::{Value, json};
@@ -320,6 +322,132 @@ fn predicate(value: &str) -> Option<DataPredicate> {
         _ => scalar(text),
     };
     Some(DataPredicate { path, op, value })
+}
+
+// ---------------------------------------------------------------------------
+// The deeper query: the same grammar, answered by the store rather than the ring.
+// ---------------------------------------------------------------------------
+
+/// How many events one deep page returns when a caller asks for no number, and the
+/// ceiling it may ask for.
+///
+/// The same two numbers `/events` uses, because a page size that differed between
+/// the window and the store would make a client's paging loop depend on which route
+/// it was pointed at.
+pub const HISTORY_PAGE: usize = 100;
+pub const HISTORY_PAGE_MAX: usize = 1_000;
+
+/// The query this window cannot answer, answered by C4.
+///
+/// **A separate route and not a flag on `/events`.** That is a decision, and it is
+/// for the client: the two differ in three ways a caller has to see.
+///
+/// * **Latency.** The window is a `VecDeque` read under a lock the API already
+///   holds. This is an index scan plus one store read per event that survives it —
+///   a round trip per page, and not what a header indicator polls.
+/// * **Pagination.** The window pages on the feed's own monotonic `since`, which
+///   spans shards and is this process's numbering. The store pages on an opaque
+///   `cursor` it issued, inside **one** shard, in an [`Order`]. Neither cursor can
+///   continue the other.
+/// * **What it is.** `/events` says it is a window — `lagged`, `oldest`, [`WINDOW`]
+///   — and `web/SPEC.md` rule 4 asks every bounded window to say so. A flag would
+///   make one documented path mean two things with two latencies and two cursor
+///   vocabularies, and the sentence saying "this is a window" would then be true of
+///   half the requests to it.
+///
+/// **The filter grammar is the live feed's**, through [`filter_from_query`]
+/// unchanged. A second grammar is a second grammar: the two would agree until they
+/// did not, and an operator pasting a saved Audit query from one route into the
+/// other would get a silently different answer. The store evaluates the same
+/// predicates through `agent_store::query::matches_data_predicate`, which is the
+/// function [`matches`] already calls, and its `actor` strings come from the same
+/// `From<Actor> for String` a [`Line`] uses — so `actor=human:ada` means one thing
+/// on both routes.
+///
+/// `since` is **reported in `ignored`** rather than consumed. [`filter_from_query`]
+/// swallows it because on `/events` it is the cursor; here it is nothing, and a
+/// caller that sent one and got the first page back would believe it had paged.
+pub async fn history<B: agent_store::backend::Backend>(
+    store: &agent_store::Store<B>,
+    shard: &agent_contracts::types::ShardId,
+    query: &str,
+    as_of: Timestamp,
+) -> crate::error::Result<Value> {
+    let (filter, mut ignored) = filter_from_query(query);
+    if query
+        .split('&')
+        .any(|pair| pair == "since" || pair.starts_with("since="))
+    {
+        ignored.push("since".to_owned());
+    }
+    let limit = value_of(query, "limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(HISTORY_PAGE)
+        .clamp(1, HISTORY_PAGE_MAX);
+    // `Order::SeqAsc` by default, which is the log's own order and the feed's. A
+    // default of "newest first" here would be a second convention for what "the
+    // next page" means.
+    let order = match value_of(query, "order") {
+        Some("seq_desc") => Order::SeqDesc,
+        Some("seq_asc") | None => Order::SeqAsc,
+        // Named rather than read as a direction the caller did not ask for.
+        Some(_) => {
+            ignored.push("order".to_owned());
+            Order::SeqAsc
+        }
+    };
+    let page = store
+        .query(
+            Zone::Inbound,
+            shard,
+            &filter,
+            order,
+            &PageRequest {
+                cursor: value_of(query, "cursor").map(str::to_owned),
+                limit,
+                // No read-your-writes requirement: this is a history query, and a
+                // `min_head` would turn a replica that is merely behind into a
+                // refusal of a question it can answer.
+                min_head: None,
+            },
+        )
+        .await
+        .map_err(crate::storelog::map)?;
+    Ok(json!({
+        "shard": shard,
+        "as_of": as_of,
+        // The same `Line` the live feed serves, so Audit renders one row shape for
+        // the window and the history. `prev` and the hash chain stay out of it for
+        // the reason they stay out of the window: a view that showed them would
+        // imply it had verified them.
+        "lines": page.items.iter().map(Line::from).collect::<Vec<_>>(),
+        // The store's own opaque cursor, to pass back as `cursor`. `null` means this
+        // scan ended — not that the log did, which is what `head` is for.
+        "cursor": page.cursor,
+        "order": order,
+        "limit": limit,
+        // How far the shard's log goes, which is how a reader sees that this answer
+        // is not a window. `/events` reports `oldest` because that is where its ring
+        // starts; this has no oldest, because it starts at the log's beginning.
+        "head": page.min_head.as_ref().map(|id| id.seq),
+        // What the window could not honour, which here is nothing: every field
+        // `filter_from_query` parses is one C4 evaluates. Served anyway so a client
+        // renders one shape for both routes, and `[]` is the claim that this is the
+        // route the window's `unhonoured` was pointing at.
+        "unhonoured": Vec::<&str>::new(),
+        "ignored": ignored,
+    }))
+}
+
+/// One value out of a query string. The same two-line parse `/events` uses; written
+/// here rather than shared, because moving it would put a query-string reader in a
+/// module that is about neither route.
+fn value_of<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, value)| value)
 }
 
 /// One SSE frame. Written out here because the format is two lines and a crate for

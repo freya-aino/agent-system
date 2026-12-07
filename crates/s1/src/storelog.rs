@@ -60,7 +60,12 @@ impl<B: Backend> StoreLog<B> {
 /// A backend error keeps its own retryability. `BackendError::Invalid` — a shard id
 /// that is not a usable log name, say — is a bug in the caller, and reporting it as
 /// `Unavailable` would make the tick retry a write that can never succeed.
-fn map(error: StoreError) -> S1Error {
+/// `pub(crate)` because the store-backed reads outside this module answer in the
+/// same vocabulary. A second mapping would be a second taxonomy, and the thing that
+/// must not be flattened — `Stale` stays retryable, an unusable shard id stays a bad
+/// request rather than a retry that can never succeed — is exactly what a second
+/// copy gets wrong.
+pub(crate) fn map(error: StoreError) -> S1Error {
     match error {
         StoreError::NotWriter { shard, .. } => S1Error::Fenced {
             shard: shard.to_string(),

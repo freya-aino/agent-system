@@ -50,6 +50,15 @@ pub enum Route {
     QueryEvents,
     /// The SSE variant of the same query.
     SubscribeEvents,
+    /// The same query, answered by the store instead of the window.
+    ///
+    /// **A route of its own and not a flag on [`Route::QueryEvents`]**, because the
+    /// two have different latency and different pagination: the window pages on the
+    /// feed's monotonic cursor and this pages on an opaque cursor C4 issued inside
+    /// one shard. A flag would make one documented path mean two things, and the
+    /// sentence `/events` carries — that it is a window — would be true of half the
+    /// requests to it. Served outside the dispatcher, like [`Route::Rl`].
+    EventsHistory,
     /// The QD archive's coverage and the cell each elite holds.
     ///
     /// One segment and all of it lowercase, because `routes()` is the published
@@ -130,6 +139,7 @@ impl Route {
 
             ("GET", ["events"]) => Route::QueryEvents,
             ("GET", ["events", "subscribe"]) => Route::SubscribeEvents,
+            ("GET", ["events", "history"]) => Route::EventsHistory,
 
             ("GET", ["archive"]) => Route::Archive,
 
@@ -172,6 +182,7 @@ impl Route {
             | Route::GetPolicy
             | Route::QueryEvents
             | Route::SubscribeEvents
+            | Route::EventsHistory
             | Route::Archive
             | Route::ListCampaigns
             | Route::GetCampaign(_)
@@ -422,6 +433,7 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("post", "/policy", Route::PutPolicy),
         ("get", "/events", Route::QueryEvents),
         ("get", "/events/subscribe", Route::SubscribeEvents),
+        ("get", "/events/history", Route::EventsHistory),
         ("get", "/archive", Route::Archive),
         ("get", "/campaigns", Route::ListCampaigns),
         ("get", "/campaigns/{id}", Route::GetCampaign(String::new())),
@@ -666,6 +678,49 @@ mod tests {
             401
         );
         assert!(admit(&Route::Rl, Some(&human(Role::Viewer)), &json!({})).is_ok());
+    }
+
+    /// The deeper query is its own path, not a flag. `/events` says it is a window
+    /// and this one is not, so one path cannot carry both claims — and the two page
+    /// on cursors that cannot continue each other.
+    #[test]
+    fn the_event_history_is_a_route_beside_the_window_and_not_a_flag_on_it() {
+        assert_eq!(Route::parse("GET", "/events/history"), Route::EventsHistory);
+        assert_eq!(
+            Route::parse("GET", "/events/history?kind=committed&limit=10"),
+            Route::EventsHistory,
+            "the query string is not part of the route"
+        );
+        assert_eq!(
+            Route::parse("GET", "/events"),
+            Route::QueryEvents,
+            "and the window is still its own route, with its own latency"
+        );
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/events/history"),
+                Route::NotFound,
+                "{method} /events/history: the log is append-only and this is a read"
+            );
+        }
+        assert_eq!(Route::EventsHistory.action(), Action::Read);
+        assert!(!Route::EventsHistory.mutating());
+        assert!(!Route::EventsHistory.public());
+        assert_eq!(
+            admit(&Route::EventsHistory, None, &json!({}))
+                .unwrap_err()
+                .status(),
+            401,
+            "being served outside the dispatcher says who holds the store, not who may read"
+        );
+        assert!(
+            admit(
+                &Route::EventsHistory,
+                Some(&human(Role::Viewer)),
+                &json!({})
+            )
+            .is_ok()
+        );
     }
 
     #[test]

@@ -711,6 +711,35 @@ async fn serve(
         };
     }
 
+    // The deeper event query, out of C4's own indexes.
+    //
+    // `crates/s1/src/service.rs` says what to do when the feed reports a filter it
+    // cannot honour — "a filter this window cannot honour is a query for the store"
+    // — and until this route existed there was nowhere to do it, so Audit could only
+    // ever show the last `feed::WINDOW` events. Served here because `Store::query`
+    // is async and because the shard it scans is this node's, not a parameter.
+    if route == Route::EventsHistory {
+        let now = now_ms();
+        if let Err(error) = service
+            .lock()
+            .await
+            .admit_read(&route, token.as_deref(), now)
+        {
+            return json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            );
+        }
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        return match agent_s1::feed::history(&store, &shard, query, now).await {
+            Ok(body) => json(StatusCode::OK, &body),
+            Err(error) => json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            ),
+        };
+    }
+
     if let Route::Asset(requested) = &route {
         return match assets::resolve(web_root.as_deref(), requested) {
             Ok(asset) => match std::fs::read(&asset.path) {

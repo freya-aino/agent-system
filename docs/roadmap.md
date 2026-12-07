@@ -1071,6 +1071,29 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   route table, token table and roles rather than a second copy of those rules.
   Verified by hand against an imported seed set: a candidate's lineage root is the
   seed it descends from, one hop up.
+- **Closed: `GET /events/history` answers the query the window cannot.**
+  `feed::WINDOW` is 1000 events, and once the feed reported `unhonoured` there was no
+  route to take the deeper question to — `service.rs` said "a filter this window
+  cannot honour is a query for the store" and nothing acted on it, so Audit could
+  only ever show the window. The route is `Store::query` over the shard's own
+  indexes, paged on the opaque cursor C4 issues, in an `Order`.
+
+  **A separate route rather than a flag on `/events`, and that is a decision for the
+  client.** The window is a `VecDeque` read under a lock the API already holds; this
+  is an index scan plus a store read per surviving event. The window pages on the
+  feed's monotonic `since`, which spans shards and is one process's numbering; the
+  store pages on its own cursor inside one shard. And `/events` says it is a window —
+  `lagged`, `oldest`, `WINDOW` — which rule 4 asks of every bounded window, and a
+  flag would make that sentence true of half the requests to one path.
+
+  **The filter grammar is `feed::filter_from_query` unchanged**, so a saved Audit
+  query means the same thing on both routes: the store evaluates the same predicates
+  through `matches_data_predicate`, which is the function the window already calls,
+  and its actor strings come from the same `From<Actor> for String` a `Line` uses.
+  Two keys the reuse exposed are reported rather than swallowed: `since` is the
+  window's cursor and nothing here, and an unrecognised `order` is named instead of
+  becoming a direction nobody asked for. `head` is the shard's log head, which is how
+  a reader sees the answer is not a window.
 - **`POST /deployments/{root}/drain` can never succeed** — routed, authorized,
   tested as mutating, handler returns 503.
 - **Closed: the OpenAPI document covers exactly the routes the router serves.** The

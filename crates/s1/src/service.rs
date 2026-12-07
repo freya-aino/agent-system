@@ -449,10 +449,15 @@ impl Service {
             // log named, and a verification a handler could not perform would have to
             // be reported as an absence — which is the one answer that route must
             // not give for a policy that does not verify.
-            Route::GetLineage(_) | Route::GetUnit(_) | Route::Rl => Err(S1Error::Internal {
-                component: "api".to_owned(),
-                detail: "a store-served route reached the handler".to_owned(),
-            }),
+            // `Route::EventsHistory` is there too: it is `Store::query` over the
+            // shard's indexes, which is the read the window's `unhonoured` points at
+            // and which this handler has no store to perform.
+            Route::GetLineage(_) | Route::GetUnit(_) | Route::Rl | Route::EventsHistory => {
+                Err(S1Error::Internal {
+                    component: "api".to_owned(),
+                    detail: "a store-served route reached the handler".to_owned(),
+                })
+            }
             Route::DrainMember(root) => self.drain_member(root, actor, now),
             Route::ApprovePromotion(id) => self.decide_promotion(id, body, actor, true, now),
             Route::RejectPromotion(id) => self.decide_promotion(id, body, actor, false, now),
@@ -1700,6 +1705,11 @@ mod tests {
             // bytes behind the hash are a store read, so it is served by the HTTP
             // layer and admitted here.
             Route::Rl,
+            // And the deeper event query, which is `Store::query` over the shard's
+            // indexes. It carries the same event data the window does, so a read of
+            // it with no token would be the same credential-free log read the stream
+            // allowed for as long as it was intercepted without asking.
+            Route::EventsHistory,
         ] {
             assert!(
                 service.admit_read(&route, None, 1_000).is_err(),
