@@ -13,26 +13,58 @@
 //! whose id is still the hash of its content. Neither path lets this service invent
 //! a descriptor.
 //!
-//! **The archive is a projection that this service does not yet rebuild.** C5's
+//! **The archive is a projection, and this is how it is rebuilt.** C5's
 //! `rebuild::replay` reconstructs a view from the log, but its input is not an
-//! `Event`: a placement needs the Unit's body *and* the `Evaluated` record its
-//! cell was decided on, and the log carries only the `evaluation` *hash* — nothing
-//! in this service stores the `FitnessRecord` behind it. So a restarted writer
-//! starts with an empty view and refills it as the population is measured again,
-//! rather than registering every member at the bottom of every axis and claiming a
-//! coverage the evidence does not support.
+//! `Event`: a placement needs the Unit's body *and* the `Evaluated` record its cell
+//! was decided on. The log carried only the `evaluation` *hash* — which names the
+//! evaluation **spec**, the same hash for every member of the population — and
+//! nothing stored the record behind it. So a restarted writer started from an empty
+//! view, `SearchSnapshot::rebuilt` was hardcoded `false`, and `GET /archive`'s
+//! coverage could only ever mean "since this writer started". On the compose stack
+//! that read as 1920 cells with nothing in any of them over a population of 394
+//! members and a thousand generations, indistinguishable from a new search.
+//!
+//! Two things close it, and neither is a payload in the log.
+//!
+//! * **The record is an object.** An `Evaluated` goes into the store under
+//!   [`DomainTag::Evaluation`], addressed by the hash of its own bytes like every
+//!   other object this service writes. Inlining it into an event would make the log
+//!   a payload store, which `web/SPEC.md` rule 2 and C4 both refuse, and would put
+//!   every member's samples in the log once per generation.
+//! * **The log says what the archive was shown.** [`RECORDED_KIND`] is one event
+//!   per archive commit: the `(unit, record)` pairs that commit applied, in the
+//!   order it applied them, under the spec they were applied to. Not derivable from
+//!   `elite_replaced` — that names only the cells that *changed*, and a view is
+//!   every entry ever registered, so a fold of elite replacements rebuilds a
+//!   different archive. Not derivable from `committed` either: which members a
+//!   generation had measured evidence for is not in the log, and a replay that
+//!   guessed it would disagree with [`crate::loops::Loops::archive_commit`], which
+//!   is the one thing that must not happen.
+//!
+//! The ordering is the writer's: the record objects are stored **before** the
+//! commit runs, so the commit is the thing that fails when the store will not take
+//! them and the view is never mutated on evidence the log cannot name. A rebuilt
+//! cell that could not be dereferenced is worse than an empty archive, which is the
+//! same rule `archive_commit`'s refusal line states — a cell taken on evidence
+//! nobody can find again is a cell nobody can audit.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_archive::View;
 use agent_archive::events::ArchiveEvent;
 use agent_archive::spec as archive_spec;
 use agent_contracts::archive::{ArchiveSpec, EntryStatus};
 use agent_contracts::store::Zone;
+use agent_contracts::trace_event::Event;
 use agent_contracts::types::{HashId, MetricRef, Timestamp};
+use agent_contracts::unit::Unit;
 use agent_core::canon::{self, DomainTag};
+use agent_library::registry::{InMemoryRegistry, Resolver};
+use agent_metrics::Evaluated;
 use agent_obs::sink::Draft;
 use agent_store::Store;
 use agent_store::backend::Backend;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::ArchiveConfig;
 use crate::error::{Result, S1Error};
@@ -76,17 +108,374 @@ pub struct SearchSnapshot {
     /// the sheet are then the same claim: this many marks on screen cannot show a
     /// figure, and each one says which reason it is.
     pub without_fitness: u64,
-    /// Always `false`, and said out loud rather than left to be assumed: C5's
-    /// `rebuild::replay` needs the `FitnessRecord` a placement was decided on and
-    /// nothing in this service stores one, so a restarted writer starts from an
-    /// empty view. See [`snapshot`].
+    /// Whether `coverage` is lifetime coverage of this archive, or coverage since
+    /// this writer started.
+    ///
+    /// One question, so one boolean, and `rebuild` beside it is the evidence for
+    /// the answer. True exactly when the start-up fold replayed every record the
+    /// log named for this spec ([`RebuildState::Rebuilt`]).
     pub rebuilt: bool,
-    /// When this snapshot was taken, which with `rebuilt: false` is what makes
-    /// `coverage` readable as "since this writer started".
+    /// How `rebuilt` was arrived at: which of the three outcomes the start-up fold
+    /// reached, and the counts behind it.
+    ///
+    /// Beside the boolean rather than folded into it. A single flag had to stand for
+    /// "rebuilt", "rebuilt in part because a record could not be dereferenced" and
+    /// "there was nothing in the log to rebuild from", and a reader handed `false`
+    /// for all three cannot tell a restarted thousand-generation population from a
+    /// search that started a minute ago — which is the whole defect this closed.
+    /// `web/SPEC.md` rule 5: the reason travels with the claim.
+    pub rebuild: SnapshotRebuild,
+    /// When this snapshot was taken. With `rebuilt: false` it is also what makes
+    /// `coverage` readable as "since this writer started"; with `rebuilt: true` the
+    /// span `coverage` covers is `rebuild.through_seq` of the log plus everything
+    /// this writer has committed since.
     pub as_of: Timestamp,
     /// **Occupied cells only.** An unreached cell is absent from this array; it is
     /// never a row of zeroes, which would be a measurement (`web/SPEC.md` rule 6).
     pub cells: Vec<SnapshotCell>,
+}
+
+/// What the start-up fold managed, and on how much evidence.
+///
+/// Every field is a count of something the log named, so a reader can check the
+/// claim rather than take it: `named` is what the log asked for, `shown` is what the
+/// store could produce, and the rest account for the difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SnapshotRebuild {
+    pub state: RebuildState,
+    /// Archive commits the log recorded for this spec — one per generation the
+    /// archive was shown anything, including the ones it was shown nothing in,
+    /// because dwell is counted in generation boundaries.
+    pub generations: u64,
+    /// `(unit, record)` pairs those commits named.
+    pub named: u64,
+    /// Of those, the ones whose `Evaluated` object **and** Unit body the store
+    /// produced, so the view could be shown them again.
+    pub shown: u64,
+    /// Pairs the store could not produce. Each one is a placement this view does not
+    /// make: a cell resting on evidence nobody can dereference is the one thing
+    /// worse than an empty cell.
+    pub missing: u64,
+    /// Pairs the view was shown and refused — a descriptor outside the spec's space,
+    /// say. The live commit refuses the same records for the same reasons, so this is
+    /// not a shortfall; it is the number that tells "shown" from "placed".
+    pub refused: u64,
+    /// Pairs the log carries under a *different* archive spec. A new descriptor is a
+    /// new view rebuilt beside the old one (C5), so these are not replayed here —
+    /// and this is what distinguishes "empty because the spec changed" from "empty
+    /// because nothing has happened".
+    pub under_other_spec: u64,
+    /// How far into the shard's log the fold read. `coverage` is coverage as of
+    /// here, plus whatever this writer has committed since.
+    pub through_seq: u64,
+}
+
+impl SnapshotRebuild {
+    /// A view nothing was folded into: no log read, or a log that named no record.
+    pub fn none() -> Self {
+        SnapshotRebuild {
+            state: RebuildState::Empty,
+            generations: 0,
+            named: 0,
+            shown: 0,
+            missing: 0,
+            refused: 0,
+            under_other_spec: 0,
+            through_seq: 0,
+        }
+    }
+
+    /// Whether `coverage` may be read as lifetime coverage.
+    pub fn is_rebuilt(&self) -> bool {
+        self.state == RebuildState::Rebuilt
+    }
+}
+
+/// The three outcomes of a start-up fold, which is one more than a boolean has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebuildState {
+    /// Every record the log named for this spec was dereferenced and shown to the
+    /// view. `coverage` is this archive's lifetime coverage.
+    Rebuilt,
+    /// Records were folded and at least one could not be dereferenced, so at least
+    /// one placement the log describes is not in this view. Rounding this up to
+    /// "rebuilt" would put a coverage figure on a sheet that the log contradicts.
+    Partial,
+    /// The log named no record for this spec: a new population, or a log written
+    /// before the archive recorded what it was shown. `under_other_spec` and the
+    /// shard's own event count are what tell those two apart.
+    Empty,
+}
+
+/// The event kind that records what one archive was shown in one generation.
+///
+/// S1's own event rather than a plug-in's, like `rl_policy_checkpoint`: C5 produces
+/// `elite_replaced` for the cells that moved and has no opinion about what a service
+/// needs in order to replay a commit. So this is not in
+/// [`crate::plugins::FORWARDED_KINDS`] — nothing forwards it — and it is registered
+/// in `crates/contracts/specs/events.md` with its indexed subject.
+pub const RECORDED_KIND: &str = "archive_recorded";
+
+/// One archive commit, as the log carries it: the replay input of one generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    /// The `ArchiveSpec` id the records were applied under, and the event's indexed
+    /// subject. Coverage is only comparable inside one spec, so a replay that
+    /// ignored this would fold two archives into one.
+    pub archive: HashId,
+    /// The view's generation when the commit ran, before its boundary. A
+    /// cross-check for a reader of one event; the replay counts boundaries rather
+    /// than trusting the number, because a log spanning this change carries the
+    /// generations of a view that was never rebuilt beside the ones of a view that
+    /// is.
+    pub generation: u64,
+    /// In the order the commit applied them. Order decides the lineage-root order
+    /// that `IslandAssignment::BySeedLineage` indexes into, so a set would rebuild a
+    /// different archive.
+    pub shown: Vec<Shown>,
+}
+
+/// One `(unit, record)` pair a commit applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub unit: HashId,
+    /// The `Evaluated` object the placement was decided on, by its address.
+    pub record: HashId,
+}
+
+/// The bytes an `Evaluated` is stored as, and the address they are stored under.
+///
+/// `canon::object_bytes` and the domain-tag prefix, like every other object this
+/// service writes: the prefix is part of what the id hashes, so a writer that
+/// serialised the struct itself would land the record under a hash no reader looks
+/// it up by.
+pub fn record_bytes(record: &Evaluated) -> Result<(HashId, Vec<u8>)> {
+    let value = serde_json::to_value(record).map_err(|e| {
+        S1Error::internal(
+            "archive.record",
+            format!("a record that will not serialise: {e}"),
+        )
+    })?;
+    let bytes = canon::object_bytes(DomainTag::Evaluation, &value)
+        .map_err(|d| S1Error::internal("archive.record", d.message))?;
+    let id = canon::hash(DomainTag::Evaluation, &value)
+        .map_err(|d| S1Error::internal("archive.record", d.message))?;
+    Ok((id, bytes))
+}
+
+/// The address an `Evaluated` is named by.
+pub fn record_id(record: &Evaluated) -> Result<HashId> {
+    record_bytes(record).map(|(id, _)| id)
+}
+
+/// Read one `Evaluated` back by the address an event named.
+///
+/// The address is verified against the bytes. A record whose content does not hash
+/// to the id that named it is a refusal and never a placement: the whole point of
+/// storing it is that the cell it decided can be checked again.
+pub async fn read_record<B: Backend>(store: &Store<B>, address: &HashId) -> Result<Evaluated> {
+    let bytes = store
+        .get(Zone::Inbound, address)
+        .await
+        .map_err(|_| S1Error::not_found("archive_record", address.as_str()))?;
+    let value = canon::parse_object(DomainTag::Evaluation, &bytes)
+        .map_err(|d| S1Error::bad_request("archive.record", d.message))?;
+    let record: Evaluated = serde_json::from_value(value).map_err(|e| {
+        S1Error::bad_request("archive.record", format!("{address} is not a record: {e}"))
+    })?;
+    let recomputed = record_id(&record)?;
+    if recomputed != *address {
+        return Err(S1Error::bad_request(
+            "archive.record",
+            format!(
+                "the object at {address} hashes to {recomputed}, so it is not the record \
+                 that address names"
+            ),
+        ));
+    }
+    Ok(record)
+}
+
+/// The draft that records one commit, for the writer to append **after** the record
+/// objects are stored.
+///
+/// Appended even when `shown` is empty: it is also the generation boundary, and a
+/// boundary nothing recorded would make every incumbent younger than it is on the
+/// next rebuild — which is hysteresis, so it would make cells challengeable that
+/// are not.
+pub fn recorded_draft(archive: &HashId, generation: u64, shown: Vec<Shown>) -> Result<Draft> {
+    let data = serde_json::to_value(Recorded {
+        archive: archive.clone(),
+        generation,
+        shown,
+    })
+    .map_err(|e| S1Error::internal("archive.recorded", e.to_string()))?;
+    Ok(Draft {
+        kind: RECORDED_KIND,
+        // The archive, as `elite_replaced` does it: "what happened in this archive"
+        // is the query both kinds exist for.
+        subject: archive.clone(),
+        data,
+        // The records are named in the data, as the pairs they belong to. Evidence
+        // is a flat list and the pairing is the thing that matters here: which
+        // record decided which unit's placement.
+        evidence: vec![],
+    })
+}
+
+/// Every commit the log records for one archive, in log order, continued over
+/// another page.
+///
+/// Paged like every other projection in this service. A fold over the first page
+/// only would rebuild the archive's first few generations and call it the archive.
+///
+/// An event naming another spec is counted, not folded: C5 is explicit that a new
+/// descriptor is a new view rebuilt beside the old one, so replaying one spec's
+/// records into another's grid would place cells nobody decided.
+pub fn fold_recorded(previous: Folded, archive: &HashId, events: &[Event]) -> Folded {
+    let mut folded = previous;
+    for event in events {
+        folded.through_seq = folded.through_seq.max(event.seq);
+        if event.kind != RECORDED_KIND {
+            continue;
+        }
+        let Ok(recorded) = serde_json::from_value::<Recorded>(event.data.clone()) else {
+            // Unreadable data under a kind this service writes is a fold that cannot
+            // be completed, not a record to skip: the generations after it would be
+            // counted against the wrong boundaries.
+            folded.unreadable += 1;
+            continue;
+        };
+        if recorded.archive != *archive {
+            folded.under_other_spec += recorded.shown.len() as u64;
+            continue;
+        }
+        folded.commits.push(recorded);
+    }
+    folded
+}
+
+/// The fold's result: the commits, and what it passed over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folded {
+    pub commits: Vec<Recorded>,
+    pub under_other_spec: u64,
+    /// Events under [`RECORDED_KIND`] whose data would not parse.
+    pub unreadable: u64,
+    pub through_seq: u64,
+}
+
+/// The replay input: what the log named, dereferenced.
+///
+/// Held as maps rather than inside the per-generation lists because the same record
+/// and the same Unit are shown again in every generation the member survives — on
+/// the compose stack 394 members over a thousand generations, which is a third of a
+/// million dereferences of a thousand distinct objects.
+pub struct ReplayInput {
+    /// One entry per commit, in log order; each is the `(unit, record)` pairs that
+    /// commit applied, minus the ones the store could not produce.
+    pub commits: Vec<Vec<(HashId, HashId)>>,
+    pub units: BTreeMap<HashId, Unit>,
+    pub records: BTreeMap<HashId, Evaluated>,
+    /// The closures of those Units, which is what C5 computes a descriptor against.
+    pub registry: InMemoryRegistry,
+    pub named: u64,
+    pub missing: u64,
+    pub under_other_spec: u64,
+    pub through_seq: u64,
+}
+
+impl ReplayInput {
+    /// Whether the log named anything for this archive at all.
+    pub fn is_empty(&self) -> bool {
+        self.commits.is_empty()
+    }
+}
+
+/// Dereference what the fold found: the `Evaluated` objects and the Unit closures a
+/// replay needs.
+///
+/// Both halves, because `rebuild::apply` needs both: `View::register` computes the
+/// descriptor from the Unit's body against its closure, and `update_fitness` runs
+/// the paired dominance test against the record. A pair missing either half is
+/// dropped and counted — the alternative is a cell whose evidence a reader cannot
+/// fetch, and a reader who cannot fetch it cannot audit it.
+///
+/// A Unit that is not a member any more is still in the store (nothing is ever
+/// deleted), which is why this loads closures itself rather than reusing the
+/// registry `open_search` built from the surviving members: an elite that was
+/// replaced ten generations ago is in the view's history and not in the population.
+pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> ReplayInput {
+    let mut input = ReplayInput {
+        commits: Vec::with_capacity(folded.commits.len()),
+        units: BTreeMap::new(),
+        records: BTreeMap::new(),
+        registry: InMemoryRegistry::new(),
+        named: 0,
+        missing: 0,
+        under_other_spec: folded.under_other_spec,
+        through_seq: folded.through_seq,
+    };
+    // Addresses already tried and failed, so one absent object is one store read and
+    // not one per generation it is named in.
+    let mut unreadable: BTreeSet<HashId> = BTreeSet::new();
+    for commit in &folded.commits {
+        let mut shown = Vec::with_capacity(commit.shown.len());
+        for pair in &commit.shown {
+            input.named += 1;
+            if unreadable.contains(&pair.record) || unreadable.contains(&pair.unit) {
+                input.missing += 1;
+                continue;
+            }
+            if !input.records.contains_key(&pair.record) {
+                match read_record(store, &pair.record).await {
+                    Ok(record) => {
+                        input.records.insert(pair.record.clone(), record);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "s1: the archive record {} is not readable, so the cell it \
+                             decided is not rebuilt: {error}",
+                            pair.record
+                        );
+                        unreadable.insert(pair.record.clone());
+                        input.missing += 1;
+                        continue;
+                    }
+                }
+            }
+            if !input.units.contains_key(&pair.unit) {
+                match crate::closure::load(store, &pair.unit).await {
+                    Ok(loaded) => {
+                        for id in &loaded.visited {
+                            if let Some(unit) = Resolver::unit(&loaded.registry, id) {
+                                let _ = input.registry.put_unit(unit.clone());
+                            } else if let Some(primitive) =
+                                Resolver::primitive(&loaded.registry, id)
+                            {
+                                let _ = input.registry.put(primitive.clone());
+                            }
+                        }
+                        input.units.insert(pair.unit.clone(), loaded.root);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "s1: the Unit {} held a cell and its closure is not readable, \
+                             so the cell is not rebuilt: {error}",
+                            pair.unit
+                        );
+                        unreadable.insert(pair.unit.clone());
+                        input.missing += 1;
+                        continue;
+                    }
+                }
+            }
+            shown.push((pair.unit.clone(), pair.record.clone()));
+        }
+        input.commits.push(shown);
+    }
+    input
 }
 
 /// The hashed spec the cells are cells *of*. Coverage is only comparable inside
@@ -185,15 +574,18 @@ pub struct SnapshotInterval {
 /// and not a choice made here: a cell's fitness read under a different metric than
 /// the one that took the cell would be a figure that does not explain the cell.
 ///
-/// **`rebuilt` is `false` and `as_of` is now**, because this view was filled by
-/// this writer since it started. `docs/roadmap.md` records why: a replay needs the
-/// `FitnessRecord` a placement was decided on, the log carries only the
-/// evaluation's hash, and nothing stores the record — so there is no path that
-/// could set this to `true` yet. The two fields exist so a reader cannot mistake
-/// the coverage figure for lifetime coverage: the alternative was serving a
-/// fraction that silently means "since the last restart", which is the kind of
-/// number a dashboard would quote in a review.
-pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnapshot {
+/// **`rebuild` is the writer's, not this function's.** It is established once, by
+/// the start-up fold, and carried on every snapshot after it: a reader cannot work
+/// out from a view whether the view was folded from a log or filled by this process,
+/// and a snapshot that guessed would be guessing about exactly the figure it is
+/// serving. `rebuilt` is `rebuild.is_rebuilt()` and nothing else, so the two can
+/// never disagree.
+pub fn snapshot(
+    view: &View,
+    metric: &MetricRef,
+    as_of: Timestamp,
+    rebuild: SnapshotRebuild,
+) -> SearchSnapshot {
     let spec = view.spec();
     let generation = view.generation();
     let axes: Vec<SnapshotAxis> = spec
@@ -280,7 +672,8 @@ pub fn snapshot(view: &View, metric: &MetricRef, as_of: Timestamp) -> SearchSnap
         metric: metric.clone(),
         unscored: view.unscored().len() as u64,
         without_fitness,
-        rebuilt: false,
+        rebuilt: rebuild.is_rebuilt(),
+        rebuild,
         as_of,
         cells,
     }
@@ -360,8 +753,142 @@ pub fn draft_of(event: &ArchiveEvent, evidence: Vec<HashId>) -> Result<Draft> {
 #[cfg(test)]
 mod tests {
     use agent_contracts::events::{EliteReplaced, EvictionReason, PoolEvicted};
+    use agent_contracts::trace_event::Actor;
+    use agent_contracts::types::EventId;
 
     use super::*;
+
+    fn memory_store() -> Store<agent_store::backend::memory::MemoryBackend> {
+        Store::new(
+            agent_store::backend::memory::MemoryBackend::new(),
+            agent_store::Identity::inbound("s1-archive-unit-test"),
+        )
+    }
+
+    fn event(kind: &str, seq: u64, subject: &HashId, data: serde_json::Value) -> Event {
+        Event {
+            id: EventId {
+                shard: "pop-1-0".to_owned(),
+                seq,
+            },
+            shard: "pop-1-0".to_owned(),
+            seq,
+            prev: HashId::from_sha256([0; 32]),
+            ts: 0,
+            actor: Actor::System("s1".to_owned()),
+            kind: kind.to_owned(),
+            subject: subject.clone(),
+            data,
+            evidence: vec![],
+        }
+    }
+
+    /// The record goes in under the hash of its own bytes and comes back verified
+    /// against that address. Both halves matter: the address is what an
+    /// `archive_recorded` event names, and a cell decided on bytes that do not hash
+    /// to the name in the log is a cell nobody can check.
+    #[tokio::test]
+    async fn a_record_round_trips_under_the_address_the_log_names() {
+        let filled = crate::tests_support::filled_archive();
+        let unit = filled
+            .view
+            .occupied()
+            .into_iter()
+            .next()
+            .and_then(|cell| filled.view.cell_state(cell))
+            .and_then(|state| state.elite.clone())
+            .expect("a cell with an elite");
+        let record = filled.view.record(&unit).expect("an elite was measured");
+
+        let store = memory_store();
+        let (id, bytes) = record_bytes(record).expect("hashable");
+        store
+            .put_verified(Zone::Inbound, &id, &bytes)
+            .await
+            .expect("the bytes hash to the address");
+        let back = read_record(&store, &id).await.expect("it dereferences");
+        assert_eq!(
+            &back, record,
+            "the dominance test is paired, so the samples have to survive the round \
+             trip: a record read back as summary statistics could not decide the \
+             cell again"
+        );
+
+        // An address the store does not hold is a refusal, not an empty record.
+        let absent = HashId::from_sha256([0x5a; 32]);
+        assert!(read_record(&store, &absent).await.is_err());
+    }
+
+    /// The fold is per `ArchiveSpec`. C5 is explicit that a new descriptor is a new
+    /// view rebuilt beside the old one, so a record under another spec is counted
+    /// and not folded — which is also what tells "empty because the spec changed"
+    /// from "empty because nothing has happened".
+    #[test]
+    fn the_fold_keeps_one_specs_records_and_counts_the_others() {
+        let mine = HashId::from_sha256([1; 32]);
+        let other = HashId::from_sha256([2; 32]);
+        let shown = vec![Shown {
+            unit: HashId::from_sha256([3; 32]),
+            record: HashId::from_sha256([4; 32]),
+        }];
+        let events = vec![
+            event("committed", 1, &mine, serde_json::json!({})),
+            event(
+                RECORDED_KIND,
+                2,
+                &mine,
+                serde_json::to_value(Recorded {
+                    archive: mine.clone(),
+                    generation: 0,
+                    shown: shown.clone(),
+                })
+                .unwrap(),
+            ),
+            event(
+                RECORDED_KIND,
+                3,
+                &other,
+                serde_json::to_value(Recorded {
+                    archive: other.clone(),
+                    generation: 0,
+                    shown,
+                })
+                .unwrap(),
+            ),
+            event(RECORDED_KIND, 4, &mine, serde_json::json!({"not": "one"})),
+        ];
+        let folded = fold_recorded(Folded::default(), &mine, &events);
+        assert_eq!(folded.commits.len(), 1);
+        assert_eq!(folded.under_other_spec, 1);
+        assert_eq!(folded.unreadable, 1);
+        assert_eq!(
+            folded.through_seq, 4,
+            "how far the fold read, so coverage is readable as coverage as of here"
+        );
+
+        // Continued over another page, because the log is read in pages and a fold
+        // over the first would rebuild an archive's first generations and call it
+        // the archive.
+        let more = fold_recorded(folded, &mine, &[]);
+        assert_eq!(more.commits.len(), 1);
+    }
+
+    /// The subject is the archive, and the kind is one the store knows how to index.
+    /// A kind the registry does not carry would be appended and never queryable.
+    #[test]
+    fn a_recorded_commit_is_filed_under_the_archive_it_happened_in() {
+        let archive = HashId::from_sha256([1; 32]);
+        let draft = recorded_draft(&archive, 7, vec![]).expect("a draft");
+        assert_eq!(draft.kind, RECORDED_KIND);
+        assert_eq!(draft.subject, archive);
+        assert_eq!(draft.data["generation"], 7);
+        assert_eq!(
+            agent_contracts::store::indexed_field(RECORDED_KIND),
+            Some("archive"),
+            "the same field `elite_replaced` declares: \"what happened in this \
+             archive\" is the query both kinds exist for"
+        );
+    }
 
     fn elite_replaced(archive: &HashId, unit: &HashId) -> ArchiveEvent {
         ArchiveEvent::EliteReplaced(EliteReplaced {

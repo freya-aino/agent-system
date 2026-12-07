@@ -266,6 +266,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         agent_optimizer::proposal::SWARM_VARIATIONS
                     );
                 }
+                // What the rebuild folded, published before anything serves. Without
+                // this `GET /archive` refuses until the first tick publishes a
+                // snapshot — and a population that has spent its cost ceiling runs
+                // no tick at all, so the one state in which a rebuilt archive is the
+                // only thing there is to show was the one state that could not show
+                // it.
+                if let Some(snapshot) = loops.archive_snapshot(now_ms()) {
+                    service.lock().await.search_snapshot = Some(snapshot);
+                }
                 Some(loops)
             }
             Err(error) => {
@@ -1081,15 +1090,38 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
     if loops.has_archive()
         && let Some(_claim) = coordinator.begin(shard, WriterLoop::ArchiveCommit, now)
     {
+        // The records the commit will decide on, stored **before** it runs. The
+        // commit appends an `archive_recorded` naming each one by address, and an
+        // event naming an object the store does not hold is a dangling reference —
+        // the same ordering the minted objects go in under, for the same reason.
+        //
+        // **The commit is skipped when they will not store, not its events.** The
+        // view is already mutated by the time a draft exists, so dropping the drafts
+        // would leave this process holding cells the log cannot name and the next
+        // restart rebuilding a different archive.
+        if let Err(error) = persist_records(store, loops).await {
+            coordinator.end(shard, WriterLoop::ArchiveCommit);
+            eprintln!(
+                "s1: a generation's archive records could not be stored, so the \
+                 archive commit did not run: {error}"
+            );
+            return true;
+        }
         let committed = loops.archive_commit(shard);
         coordinator.end(shard, WriterLoop::ArchiveCommit);
         match committed {
             Ok(produced) => {
-                if !produced.events.is_empty() {
-                    eprintln!(
-                        "s1: the archive took {} cell(s) this turn",
-                        produced.events.len()
-                    );
+                // The cells, not the events: every commit now also appends one
+                // `archive_recorded`, which is the generation boundary and not a
+                // cell, so counting drafts would report a turn that took nothing as
+                // having taken one.
+                let cells = produced
+                    .events
+                    .iter()
+                    .filter(|draft| draft.kind == "elite_replaced")
+                    .count();
+                if cells > 0 {
+                    eprintln!("s1: the archive took {cells} cell(s) this turn");
                 }
                 service.extend_outbox(produced.events);
             }
@@ -1207,7 +1239,14 @@ async fn open_search(
             view.spec().id,
             view.coverage().total
         );
+        let spec = view.spec().id.clone();
         loops.with_archive(view);
+        // And then the fold that makes it a projection rather than a cache of this
+        // process's own run. Before this, a restarted writer served 1920 cells with
+        // nothing in any of them over a population of a thousand generations, and
+        // `GET /archive`'s coverage could only ever mean "since this writer
+        // started".
+        rebuild_archive(store, &mut loops, &shard_id, &spec).await?;
     }
 
     // The campaign, if C7 drives this population. Built at start-up so a campaign
@@ -1230,6 +1269,75 @@ async fn open_search(
         loops.with_campaign(campaign);
     }
     Ok(loops)
+}
+
+/// Fold one archive back out of its own log, before anything serves it.
+///
+/// A third pass over the shard's log, and deliberately not part of the first two:
+/// the fold is per `ArchiveSpec` and the spec's id comes from the store by way of
+/// the `[search.archive]` section, which is read above. Folding first and filtering
+/// after would hold every archive's records for a shard that may carry several.
+///
+/// **Every failure here is reported and none of them is fatal.** A log that names no
+/// record is the state of a new population *and* of a log written before the archive
+/// recorded what it was shown; refusing to start over the second would be a
+/// migration nobody asked for. A record the store cannot produce is one placement
+/// this view does not make. In both cases the view is the honest subset and
+/// `GET /archive` says which it is — `rebuild.state` and the counts behind it — so
+/// the coverage figure is never rounded up to a lifetime claim it cannot support.
+async fn rebuild_archive(
+    store: &Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    loops: &mut Loops,
+    shard: &agent_contracts::types::ShardId,
+    spec: &agent_contracts::types::HashId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let log = StoreLog::new(Arc::clone(store));
+    let mut folded = agent_s1::archive::Folded::default();
+    let mut from = 0u64;
+    loop {
+        let page = log.read(shard, from, agent_s1::storelog::READ_PAGE).await?;
+        if page.is_empty() {
+            break;
+        }
+        from += page.len() as u64;
+        folded = agent_s1::archive::fold_recorded(folded, spec, &page);
+        if page.len() < agent_s1::storelog::READ_PAGE {
+            break;
+        }
+    }
+    if folded.unreadable > 0 {
+        eprintln!(
+            "s1: {} archive_recorded event(s) of {shard} would not parse, so the \
+             generations they recorded are not in the rebuilt archive",
+            folded.unreadable
+        );
+    }
+    let input = agent_s1::archive::replay_input(store.as_ref(), folded).await;
+    loops.rebuild_archive(&input)?;
+    let rebuild = loops.archive_rebuild();
+    match rebuild.state {
+        agent_s1::archive::RebuildState::Empty => eprintln!(
+            "s1: the log of {shard} names no archive record for {spec}, so the archive \
+             starts empty and its coverage means \"since this writer started\". \
+             {} record(s) in that log belong to another archive spec",
+            rebuild.under_other_spec
+        ),
+        agent_s1::archive::RebuildState::Partial => eprintln!(
+            "s1: the archive is rebuilt in part: {} of {} record(s) over {} \
+             generation(s) replayed, {} could not be dereferenced. Its coverage is \
+             not lifetime coverage and says so",
+            rebuild.shown, rebuild.named, rebuild.generations, rebuild.missing
+        ),
+        agent_s1::archive::RebuildState::Rebuilt => eprintln!(
+            "s1: the archive is rebuilt from the log of {shard}: {} record(s) over {} \
+             generation(s) through seq {}, {} occupied cell(s)",
+            rebuild.shown,
+            rebuild.generations,
+            rebuild.through_seq,
+            loops.archive_snapshot(0).map_or(0, |s| s.coverage.occupied),
+        ),
+    }
+    Ok(())
 }
 
 /// The price table a run is costed under, read from the store by hash.
@@ -1293,6 +1401,31 @@ async fn persist_objects(
     if let Some(checkpoint) = loops.take_checkpoint() {
         let id = agent_s1::rl::put(store.as_ref(), &checkpoint).await?;
         eprintln!("s1: checkpointed the policy as {id}");
+    }
+    Ok(n)
+}
+
+/// Put the `Evaluated` records the archive commit will be decided on.
+///
+/// Separate from [`persist_objects`] because it runs at a different point: the
+/// minted Units go in before the generation's own events, and these go in after
+/// them and before the archive's. Both are the same rule — an object before the
+/// event that names it — applied to the two things one turn mints.
+///
+/// `put_verified`, so a record whose bytes do not hash to the address the event will
+/// name is refused here rather than stored under an address no reader resolves.
+async fn persist_records(
+    store: &Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    loops: &mut Loops,
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let records = loops.archive_records()?;
+    let n = records.len();
+    for record in records {
+        let bytes =
+            agent_core::canon::object_bytes(record.tag, &record.value).map_err(|d| d.message)?;
+        store
+            .put_verified(agent_contracts::store::Zone::Inbound, &record.id, &bytes)
+            .await?;
     }
     Ok(n)
 }

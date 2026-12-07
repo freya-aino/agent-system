@@ -118,6 +118,14 @@ pub struct Loops {
     /// funnel still works, and what is lost is the descriptor-space coverage C5
     /// provides and the priors C8 reads from it.
     archive: Option<agent_archive::View>,
+    /// What the start-up fold rebuilt that archive from.
+    ///
+    /// Carried rather than recomputed: a view cannot say whether it was folded from
+    /// a log or filled by this process, and every snapshot this loop publishes has
+    /// to answer that about the coverage figure it serves. The default is
+    /// [`crate::archive::SnapshotRebuild::none`] — nothing was folded — which is the
+    /// honest state of a view nobody replayed into.
+    archive_rebuild: crate::archive::SnapshotRebuild,
     /// The gate policy promotions are judged against, from the population's
     /// settings so two nodes judge against the same rules.
     gate_policy: GatePolicy,
@@ -205,6 +213,7 @@ impl Loops {
             method_result: None,
             regions: BTreeMap::new(),
             archive: None,
+            archive_rebuild: crate::archive::SnapshotRebuild::none(),
             // The defaults C9 names until the policy the settings reference is
             // loaded from the log: margin 0.02, stability 3x3, four-eyes on schema
             // changes. Named here rather than silently absent, because a gate with
@@ -620,7 +629,147 @@ impl Loops {
     ) -> Option<crate::archive::SearchSnapshot> {
         let view = self.archive.as_ref()?;
         let metric = self.archive_metric().ok()?;
-        Some(crate::archive::snapshot(view, &metric, as_of))
+        Some(crate::archive::snapshot(
+            view,
+            &metric,
+            as_of,
+            self.archive_rebuild,
+        ))
+    }
+
+    /// What the start-up fold rebuilt this archive from.
+    pub fn archive_rebuild(&self) -> crate::archive::SnapshotRebuild {
+        self.archive_rebuild
+    }
+
+    /// Replay an archive out of what its log named.
+    ///
+    /// **The same function the live commit uses**, record by record:
+    /// `agent_archive::rebuild::apply` under the `Selection` [`Self::selection`]
+    /// builds, which is the only way live registration and replay can be guaranteed
+    /// to agree. A replay that re-implemented the placement rule would be a second
+    /// opinion about which Unit holds a cell.
+    ///
+    /// The resolver is the replay's own registry and not this loop's: an elite that
+    /// was replaced ten generations ago is in the view's history and not in the
+    /// population, so the registry `open_search` built from the surviving members
+    /// cannot resolve it.
+    ///
+    /// **Boundaries are counted, not read.** One `end_generation` per commit the log
+    /// recorded, in order, rather than the `generation` each event carries: a log
+    /// that spans this change carries the generations of a view that was never
+    /// rebuilt beside the generations of one that is, and trusting those numbers
+    /// would set `since` for every cell against a counter that went backwards. What
+    /// the replay produces instead is "this archive has had this many generations",
+    /// which is what dwell is counted in.
+    pub fn rebuild_archive(&mut self, input: &crate::archive::ReplayInput) -> Result<()> {
+        let Some(archive) = self.archive.as_ref() else {
+            return Err(S1Error::bad_request(
+                "archive",
+                "this population has no archive spec",
+            ));
+        };
+        if !archive.is_empty() {
+            // A view that already holds something is not a view to replay a log
+            // into: the records would be applied twice and every lineage root's
+            // first-seen order — which is what the island assignment indexes — would
+            // be the order of two interleaved folds.
+            return Err(S1Error::bad_request(
+                "archive",
+                "an archive that already holds entries cannot be replayed into",
+            ));
+        }
+        let env = Arc::clone(&self.env);
+        let metric = self.archive_metric()?;
+        let def = env.defs.get(&metric).ok_or_else(|| {
+            S1Error::bad_request(
+                "metrics",
+                format!("{metric} has no definition in this environment"),
+            )
+        })?;
+        let selection = archive_selection(&env, &metric, def, self.variant().seed as u64);
+        let mut shown = 0u64;
+        let mut refused = 0u64;
+        for commit in &input.commits {
+            for (unit, record) in commit {
+                let (Some(unit), Some(record)) = (input.units.get(unit), input.records.get(record))
+                else {
+                    // `replay_input` drops a pair it could not dereference, so this
+                    // is unreachable unless the two disagree. Counted as missing
+                    // rather than silently skipped: the alternative is a coverage
+                    // figure that claims a record nobody read.
+                    continue;
+                };
+                let committed = agent_archive::rebuild::Replayed::Committed {
+                    unit,
+                    evidence: archive_evidence(record, &env.defs),
+                    record: Some(record),
+                };
+                let archive = self.archive.as_mut().expect("checked above");
+                match agent_archive::rebuild::apply(archive, &committed, selection, &input.registry)
+                {
+                    Ok(_) => shown += 1,
+                    // The same refusal the live commit logs and continues past: a
+                    // descriptor outside the spec's space is the spec's decision.
+                    // The events a rebuild implies are the ones already in the log,
+                    // so they are dropped rather than appended again.
+                    Err(_) => refused += 1,
+                }
+            }
+            if let Some(archive) = self.archive.as_mut() {
+                archive.end_generation();
+            }
+        }
+        let missing = input.missing;
+        self.archive_rebuild = crate::archive::SnapshotRebuild {
+            state: if input.is_empty() {
+                crate::archive::RebuildState::Empty
+            } else if missing > 0 {
+                crate::archive::RebuildState::Partial
+            } else {
+                crate::archive::RebuildState::Rebuilt
+            },
+            generations: input.commits.len() as u64,
+            named: input.named,
+            shown,
+            missing,
+            refused,
+            under_other_spec: input.under_other_spec,
+            through_seq: input.through_seq,
+        };
+        Ok(())
+    }
+
+    /// The `Evaluated` objects the next archive commit will be decided on, for the
+    /// caller to store **before** it runs.
+    ///
+    /// The same iteration the commit does — this population's members, and the
+    /// record the cache holds for each under the environment's evaluation — so the
+    /// addresses the commit names in its `archive_recorded` event are addresses the
+    /// store already holds. The other order would append an event naming an object
+    /// nobody can fetch, and a cell nobody can fetch the evidence for is a cell
+    /// nobody can audit.
+    pub fn archive_records(&mut self) -> Result<Vec<NewObject>> {
+        if self.archive.is_none() {
+            return Ok(vec![]);
+        }
+        let evaluation = self.env.evaluation.clone();
+        let mut out = vec![];
+        for member in members_of(&self.state) {
+            let Some(record) = self.cache.get(&member, &evaluation).cloned() else {
+                continue;
+            };
+            let value = serde_json::to_value(&record).map_err(|e| S1Error::Internal {
+                component: "loops".to_owned(),
+                detail: e.to_string(),
+            })?;
+            out.push(NewObject {
+                id: crate::archive::record_id(&record)?,
+                tag: DomainTag::Evaluation,
+                value,
+            });
+        }
+        Ok(out)
     }
 
     /// Whether the candidate is larger than the incumbent, which is part of how a
@@ -730,6 +879,26 @@ pub const MAX_SLICE_GENERATIONS: u32 = 8;
 /// C7's own rule: a plateau has to be visible before the budget is gone, and a
 /// window of three is what its stop policy watches.
 pub const PLATEAU_WINDOW: u32 = 3;
+
+/// The selection one archive decision is made under.
+///
+/// One function for the live commit and for a replay, because the two disagreeing
+/// about the metric, the paired test or the bootstrap's seed would make the same
+/// records produce two different archives — and `Loops::archive_commit` goes
+/// through `rebuild::apply` precisely so that they cannot.
+fn archive_selection<'a>(
+    env: &'a Environment,
+    metric: &'a HashId,
+    def: &'a agent_contracts::metric::MetricDef,
+    seed: u64,
+) -> agent_archive::view::Selection<'a> {
+    agent_archive::view::Selection {
+        metric,
+        def,
+        test: &env.suite.constraints.test,
+        seed,
+    }
+}
 
 /// What the archive needs to place a candidate, from what it measured.
 ///
@@ -1223,19 +1392,17 @@ impl crate::plugins::Archive for Loops {
                 format!("{metric} has no definition in this environment"),
             )
         })?;
-        let selection = agent_archive::view::Selection {
-            metric: &metric,
-            def,
-            test: &env.suite.constraints.test,
-            // The bootstrap's seed, so a dominance decision is reproducible from
-            // the suite's own variant rather than from a number chosen per call.
-            seed: self.variant().seed as u64,
-        };
+        let selection = archive_selection(&env, &metric, def, self.variant().seed as u64);
         let members: Vec<HashId> = members_of(&self.state);
         let evaluation = env.evaluation.clone();
         let mut events = vec![];
         // Refusals, grouped before anything is printed. See [`Refusals`].
         let mut refusals = Refusals::default();
+        // What this commit was shown, in the order it was shown it. Appended as one
+        // `archive_recorded` event at the end, because that is the replay input of
+        // this generation: `elite_replaced` names only the cells that moved, and a
+        // view is every entry registered.
+        let mut shown: Vec<crate::archive::Shown> = vec![];
         for member in members {
             // Only what has actually been measured: registering an unscored member
             // would place it in a cell on the strength of no evidence.
@@ -1246,6 +1413,16 @@ impl crate::plugins::Archive for Loops {
                 continue;
             };
             let evidence = archive_evidence(&record, &env.defs);
+            // Named before it is applied, and named whatever the view then does with
+            // it: a refusal is deterministic in the spec and the record, so a replay
+            // shown the same pair refuses it in the same place. Recording only the
+            // accepted ones would leave the lineage-root order — which the island
+            // assignment indexes into — depending on which pairs happened to be
+            // refused.
+            shown.push(crate::archive::Shown {
+                unit: member.clone(),
+                record: crate::archive::record_id(&record)?,
+            });
             let archive = self.archive.as_mut().expect("checked above");
             let committed = agent_archive::rebuild::Replayed::Committed {
                 unit: &unit,
@@ -1281,12 +1458,25 @@ impl crate::plugins::Archive for Loops {
                 }
             }
         }
+        let archive = self.archive.as_ref().expect("checked above");
         // Printed after the loop, because a count is not known until the generation
         // has been walked. One line per distinct cause, before `end_generation`
         // moves the number the line is stamped with.
-        if let Some(archive) = self.archive.as_ref() {
-            refusals.report(archive.generation());
-        }
+        refusals.report(archive.generation());
+        // What the archive was shown, before the boundary that closes the
+        // generation: the event carries the generation the commit *ran in*, and a
+        // reader of one event would otherwise be told the number of the next one.
+        //
+        // Appended even when nothing was shown. The event is the generation
+        // boundary as well as the records, and dwell is counted in boundaries — a
+        // commit that recorded none would make every incumbent younger than it is
+        // on the next rebuild, and hysteresis would then let cells be taken that
+        // nothing may challenge yet.
+        events.push(crate::archive::recorded_draft(
+            &archive.spec().id,
+            archive.generation(),
+            shown,
+        )?);
         // The generation boundary, because dwell and migration cadence are counted
         // in generations: a view never told one ended would make every incumbent
         // eternally young and so unchallengeable.

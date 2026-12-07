@@ -247,11 +247,25 @@ async fn generations(f: &mut Fixture, n: usize) -> (usize, Vec<agent_obs::sink::
                 .await
                 .expect("minted object lands");
         }
+        // The records the commit will be decided on, before the commit names them.
+        for record in f.loops.archive_records().expect("the records") {
+            let bytes = canon::object_bytes(record.tag, &record.value).unwrap();
+            f.store
+                .put_verified(Zone::Inbound, &record.id, &bytes)
+                .await
+                .expect("the record lands");
+        }
         let committed = f
             .loops
             .archive_commit(&SHARD.to_owned())
             .expect("the commit runs");
-        placements += committed.events.len();
+        // Cells, not events: every commit also appends one `archive_recorded`,
+        // which is the generation boundary and not a placement.
+        placements += committed
+            .events
+            .iter()
+            .filter(|draft| draft.kind == "elite_replaced")
+            .count();
         events.extend(committed.events);
     }
     (placements, events)

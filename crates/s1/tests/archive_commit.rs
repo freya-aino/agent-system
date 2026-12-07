@@ -260,17 +260,37 @@ async fn a_generation_is_placed_in_the_archive_and_the_log_records_the_cells_it_
             .expect("minted object lands");
     }
 
+    // Then the records the commit will be decided on, before the commit: it appends
+    // an `archive_recorded` naming each one by address, and an event naming an
+    // object the store does not hold is a dangling reference.
+    let records = f.loops.archive_records().expect("the records");
+    assert!(
+        !records.is_empty(),
+        "a measured generation has a record per member it measured"
+    );
+    for record in &records {
+        let bytes = canon::object_bytes(record.tag, &record.value).unwrap();
+        f.store
+            .put_verified(Zone::Inbound, &record.id, &bytes)
+            .await
+            .expect("the record lands");
+    }
+
     let committed = f
         .loops
         .archive_commit(&SHARD.to_owned())
         .expect("the commit runs");
+    let cells: Vec<&agent_obs::sink::Draft> = committed
+        .events
+        .iter()
+        .filter(|draft| draft.kind == "elite_replaced")
+        .collect();
     assert!(
-        !committed.events.is_empty(),
+        !cells.is_empty(),
         "a measured generation takes at least the cells nothing held"
     );
     let members: Vec<HashId> = f.loops.state().members().into_iter().cloned().collect();
-    for draft in &committed.events {
-        assert_eq!(draft.kind, "elite_replaced");
+    for draft in cells {
         // The indexed subject is the archive, not the Unit: "what happened in this
         // archive" is the query the kind exists for.
         assert_eq!(draft.subject, f.spec.id);
@@ -319,6 +339,49 @@ async fn a_generation_is_placed_in_the_archive_and_the_log_records_the_cells_it_
         "unscored is a status, not a descriptor of zeroes: {after}"
     );
 
+    // What the archive was shown, which is the replay input of this generation: an
+    // `elite_replaced` names only the cells that *moved*, and a view is every entry
+    // registered, so a fold of elite replacements alone rebuilds a different
+    // archive.
+    let recorded: Vec<&agent_obs::sink::Draft> = committed
+        .events
+        .iter()
+        .filter(|draft| draft.kind == agent_s1::archive::RECORDED_KIND)
+        .collect();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "one per commit: it is the generation boundary as well as the records"
+    );
+    let shown: agent_s1::archive::Recorded =
+        serde_json::from_value(recorded[0].data.clone()).expect("the kind's own payload");
+    assert_eq!(recorded[0].subject, f.spec.id);
+    assert_eq!(shown.archive, f.spec.id, "coverage is per spec");
+    assert_eq!(
+        shown.generation, 0,
+        "the generation the commit ran in, not the one its boundary opened"
+    );
+    assert_eq!(
+        shown.shown.len(),
+        records.len(),
+        "every record the commit was shown is named: {shown:?}"
+    );
+    for pair in &shown.shown {
+        assert!(
+            f.store
+                .has(Zone::Inbound, &pair.record)
+                .await
+                .expect("a read"),
+            "{} decided a placement and the store does not hold it: a cell taken on \
+             evidence nobody can find again is a cell nobody can audit",
+            pair.record
+        );
+        // And it reads back as the record it names, verified against the address.
+        agent_s1::archive::read_record(f.store.as_ref(), &pair.record)
+            .await
+            .expect("the record dereferences");
+    }
+
     // And now the claim: the placements are in the log, appended by the one path
     // that appends, under the shard's fence.
     let mut writer = Writer::new(SHARD.to_owned(), "s1-a");
@@ -338,7 +401,11 @@ async fn a_generation_is_placed_in_the_archive_and_the_log_records_the_cells_it_
         .collect();
     assert_eq!(
         elites.len(),
-        committed.events.len(),
+        committed
+            .events
+            .iter()
+            .filter(|d| d.kind == "elite_replaced")
+            .count(),
         "every cell the archive took is in the log: {:?}",
         events.iter().map(|e| &e.kind).collect::<Vec<_>>()
     );
@@ -366,9 +433,20 @@ async fn a_generation_is_placed_in_the_archive_and_the_log_records_the_cells_it_
         .archive_commit(&SHARD.to_owned())
         .expect("the commit runs again");
     assert!(
-        again.events.is_empty(),
+        !again.events.iter().any(|d| d.kind == "elite_replaced"),
         "an elite does not replace itself every generation: {:?}",
         again.events
+    );
+    assert_eq!(
+        again
+            .events
+            .iter()
+            .filter(|d| d.kind == agent_s1::archive::RECORDED_KIND)
+            .count(),
+        1,
+        "and the generation is still recorded, because the boundary is what dwell \
+         is counted in: a commit that took no cell and recorded nothing would make \
+         every incumbent younger than it is on the next rebuild"
     );
     let _ = f.seeds;
 }
