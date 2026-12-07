@@ -223,11 +223,17 @@
               </span>
             {:else}
               <span class="mean">{span(account.window.window_ms)}</span>
+              <!-- The length and the end, not the two endpoints. `ts` is a
+                   time-of-day reading — local, because the reader is at a desk in
+                   one place — so a 24-hour window printed as `from` and `to` reads
+                   as `23:13:29.000 to 23:13:29.000`: the one window shape where two
+                   clock times cannot be told apart is the common one. -->
               <span class="muted small">
-                rolling · {account.window.from == null
-                  ? 'no start reported'
-                  : `${ts(account.window.from)} to ${ts(account.window.to)}`} — a
-                total about that span and not about the account's life
+                rolling · a total about the last {span(account.window.window_ms)},
+                ending {ts(account.window.to)} — not about the account's life
+                {#if account.window.from == null}
+                  · the service reported no start for it
+                {/if}
               </span>
             {/if}
           </p>

@@ -767,6 +767,27 @@
     gap: var(--s4);
   }
 
+  /* The local panel, matching `Panel.svelte`'s frame. This one holds the act and no
+     `resource` of its own, so there is no projection line under it — the two reads
+     it draws state their own age in their own panels, above and below. */
+  .panel {
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: var(--s4);
+    min-width: 0;
+  }
+  .panel h2 {
+    font-size: var(--t-xs);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fg-3);
+    font-weight: 500;
+    margin-bottom: var(--s3);
+  }
+
   .figure {
     margin: 0 0 var(--s3);
   }
@@ -863,7 +884,11 @@
     padding: var(--s3);
     margin: 0;
     display: grid;
-    gap: var(--s2);
+    gap: var(--s3);
+    /* The options sit at the top of the box rather than spreading to the height of
+       the tallest one beside them: four scopes and two modes are two lists, not a
+       pair of columns to be justified against each other. */
+    align-content: start;
     min-width: 0;
   }
   legend {
