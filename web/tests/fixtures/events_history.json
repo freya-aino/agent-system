@@ -1,7 +1,7 @@
 {
   "as_of": 1700000009000,
-  "cursor": "15",
-  "head": 16,
+  "cursor": "16",
+  "head": 17,
   "ignored": [],
   "limit": 100,
   "lines": [
@@ -94,6 +94,20 @@
     {
       "actor": "system:s1-dev",
       "data": {
+        "actor": "dev-admin",
+        "key_id": "policy-s1-dev",
+        "policy": "sha256:096dcd2e160709ff8c699b414e11ca833d789f64d9821adbf838633da064b3e1",
+        "version": 1
+      },
+      "kind": "policy_issued",
+      "seq": 2,
+      "shard": "pop-1-0",
+      "subject": "sha256:096dcd2e160709ff8c699b414e11ca833d789f64d9821adbf838633da064b3e1",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
         "entry": null,
         "issued_by": "dev-operator",
         "mode": "stop",
@@ -103,7 +117,7 @@
         }
       },
       "kind": "kill_switch",
-      "seq": 2,
+      "seq": 3,
       "shard": "pop-1-0",
       "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "ts": 1700000000000
@@ -121,7 +135,7 @@
         }
       },
       "kind": "kill_switch",
-      "seq": 3,
+      "seq": 4,
       "shard": "pop-1-0",
       "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "ts": 1700000000000
@@ -162,7 +176,7 @@
         }
       },
       "kind": "campaign_started",
-      "seq": 4,
+      "seq": 5,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "ts": 1700000000000
@@ -188,7 +202,7 @@
         "value": 0.41
       },
       "kind": "generation",
-      "seq": 5,
+      "seq": 6,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "ts": 1700000000000
@@ -214,7 +228,7 @@
         "value": 0.56
       },
       "kind": "generation",
-      "seq": 6,
+      "seq": 7,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "ts": 1700000000000
@@ -240,7 +254,7 @@
         "value": 0.64
       },
       "kind": "generation",
-      "seq": 7,
+      "seq": 8,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "ts": 1700000000000
@@ -266,32 +280,6 @@
         "value": 0.645
       },
       "kind": "generation",
-      "seq": 8,
-      "shard": "pop-1-0",
-      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
-      "ts": 1700000000000
-    },
-    {
-      "actor": "system:s1-dev",
-      "data": {
-        "committed": 0,
-        "cost": {
-          "cost": 0.12,
-          "runs": 6,
-          "tokens": 40000,
-          "wall_ms": 9000
-        },
-        "evaluated": 6,
-        "gen": 0,
-        "population": {
-          "id": "pop-1",
-          "kind": "agent",
-          "level": 2,
-          "shard": "pop-1-0"
-        },
-        "value": 0.6455
-      },
-      "kind": "generation",
       "seq": 9,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
@@ -315,7 +303,7 @@
           "level": 2,
           "shard": "pop-1-0"
         },
-        "value": 0.6456
+        "value": 0.6455
       },
       "kind": "generation",
       "seq": 10,
@@ -430,13 +418,39 @@
     {
       "actor": "system:s1-dev",
       "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 15,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
         "campaign": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
         "confirmed_by_real_eval": true,
         "reason": "plateau",
         "value": 0.6456
       },
       "kind": "campaign_stopped",
-      "seq": 15,
+      "seq": 16,
       "shard": "pop-1-0",
       "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "ts": 1700000000000
