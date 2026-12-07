@@ -114,7 +114,7 @@ explains it.
 | View | Question it answers | Roles | Reads | Mutations |
 |---|---|---|---|---|
 | **Overview** | What needs me, right now? | all | `/healthz`, `/promotions`, `/killswitch`, `/budgets`, `/jobs`, `/policy`, `/deployments` | none — every tile deep-links |
-| **Served surface** | What can the outside world actually call, per protocol, against which schemas? | viewer | `/deployments/{root}/functions` | none |
+| ~~**Served surface**~~ | *Withdrawn: nothing in this system can answer it. See below.* | — | — | — |
 | **Live members** | Who is serving, which candidates are being measured on the live system, and what is each one's fitness with `n`? | viewer, operator | `/deployments`, `/deployments/{root}/members` | drain |
 | **Archive** | How much of the descriptor space have we reached, and who holds each cell? | viewer | archive view | none |
 | **Campaigns** | What is the meta-optimizer spending, under which method, and is it plateauing against its baseline? | viewer | campaign + RL state | none |
@@ -127,6 +127,36 @@ explains it.
 | **Safety** | What is stopped, by whom, and what is drifting? | operator, admin | `/killswitch`, `/healthz` | engage (full scope picker), release |
 | **Audit** | What happened; what happened to *this*; who decided? | all | `/events` + the live feed | none |
 | **Lineage & Unit** | Where did this come from, what came of it, and what *is* it? | viewer | `/lineages/{root}`, `/units/{hash}` | none |
+
+### The Served surface view is withdrawn
+
+**A decision, for whoever picks the view back up, not a discovery about the UI.**
+"What can the outside world actually call" has no answer in this system, and the view
+rendered its absence as though a deployment would eventually fill it.
+
+A served surface may only be derived from a bundle the system actually published —
+never from config, never from a candidate's own `functions`, because a candidate
+serves nobody. No running S1 holds a published bundle: `Loops::build_bundle` refuses
+every build for want of a router Unit and a default generalist that no seed set ships
+(`crates/s1/src/promote.rs`, `build_unavailable`), no route accepts a bundle, and S1
+has no registry reader. `Projections::set_surface` therefore has no caller outside a
+test, `GET /deployments/{root}/functions` answers `{"functions": []}` in every running
+S1, and `/deployments` — which *is* fed, from `POST /telemetry` — carries `bundle`,
+`adapter` and `isolation_level` and no `FunctionDescriptor`. Four of the row's own
+fields (`adapter`, `adapter_version`, `auth_mode`, `quota_per_caller`) have no
+producer anywhere in the workspace.
+
+What would restore it is in `crates/s1/src/readmodel.rs`, on `set_surface` and on the
+`#[ignore]`d `the_served_surface_comes_from_a_bundle_the_system_published`. Until
+then the question belongs to `docs/roadmap.md`, not to a tab.
+
+**Still to remove**, and owned by whoever holds `web/` this wave:
+`web/src/views/Served.svelte`, its `served` entry in `web/src/lib/router.js` and
+`web/src/App.svelte`, its row in `web/README.md`'s view table, and the `['served',
+'Served surface']` case in `web/tests/e2e/shell.spec.js`. `GET
+/deployments/{root}/functions` stays routed: the route table is pinned by
+`the_document_covers_exactly_the_routes_the_router_serves`, and removing a route is a
+separate change in `crates/s1/src/api.rs`.
 
 ### The live feed's place
 

@@ -236,7 +236,13 @@ pub fn step(
                         source: QuarantineSource::Runtime,
                     }))?;
                 }
-                bandit.record(arm, 0.0, cost.cost, true);
+                // The arm pays for a failure that is the candidate's, and for the
+                // spend either way. An `infra_error` or a `preempted` run says
+                // nothing about the candidate, so it says nothing about the operator
+                // that produced it: counting it would retire the arm that happened to
+                // be chosen while the environment was broken, and C6 would stop
+                // varying for a reason that has nothing to do with variation.
+                bandit.record(arm, 0.0, cost.cost, outcome.kind.counts_against_fitness());
             }
         }
         generation.cost = add(&generation.cost, &cost);

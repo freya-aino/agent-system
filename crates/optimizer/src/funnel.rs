@@ -229,36 +229,45 @@ pub fn run(
         evaluation,
     )?;
     let cost = evaluator.spent();
-    // A candidate whose every run exhausted its limits produced no evidence about
-    // itself, only about its limits; that is a typed outcome, not a fitness record.
-    let all_exhausted = evaluated
-        .record
-        .unscored
-        .reason
-        .get("limit_exhausted")
-        .is_some_and(|n| *n as usize >= seeds.len())
-        && evaluated.record.metrics.is_empty();
-    let verdict = if all_exhausted {
-        StageVerdict::Fail
-    } else {
-        StageVerdict::Pass
-    };
+    // A record with no sample under any metric of the suite is not a fitness record,
+    // and this stage did not pass.
+    //
+    // The guard that used to stand here read `unscored.reason["limit_exhausted"]`.
+    // `metrics::extract::Unscorable::reason` is the only producer of that map and it
+    // emits `no_verdict`, `no_sample`, `judge_unparsed`, `preempted` and
+    // `infra_error` — never `limit_exhausted` — so the condition could not fire, and
+    // a candidate whose every run was unscorable came back `Evaluated` carrying an
+    // empty `samples` map. That is what hid the environment fault the archive then
+    // refused every placement on: 180 unscored runs a generation, `metrics` empty,
+    // and the funnel reporting `ok`. It is also why `OutcomeKind::LimitExhausted` is
+    // no longer produced here, and `step`'s quarantine-on-repeated-limit-exhaustion
+    // stays unreachable until a limit breach has an unscorable reason of its own.
+    let unevidenced = unevidenced(&evaluated, suite);
     journal.append(journal::funnel_stage(&FunnelStage {
         unit: unit_hash.clone(),
         stage: OutcomeStage::Agent,
-        verdict,
-        threshold: None,
-        observed: None,
+        verdict: if unevidenced.is_some() {
+            StageVerdict::Fail
+        } else {
+            StageVerdict::Pass
+        },
+        // The stage's bar is one sample: below it there is nothing to judge against a
+        // threshold, and the two numbers say what the budget bought.
+        threshold: unevidenced.map(|_| 1.0),
+        observed: unevidenced.map(|_| 0.0),
         cost,
     }))?;
-    if all_exhausted {
+    if let Some(kind) = unevidenced {
         let outcome = Outcome {
-            kind: OutcomeKind::LimitExhausted,
+            kind,
             stage: OutcomeStage::Agent,
             unit: unit_hash,
             parents: parents.to_vec(),
             operator: operator.to_owned(),
             evaluation: Some(evaluation.clone()),
+            // The reason the budget bought nothing: `unscored.n` with its reason
+            // histogram, and an `na` verdict per metric. An operator who spent money
+            // on a candidate that carries no evidence reads why off the record.
             result: Some(evaluated.record.clone()),
             detail_ref: None,
             cost,
@@ -279,6 +288,42 @@ pub fn run(
         cost,
     }))?;
     Ok(FunnelResult::Evaluated(evaluated))
+}
+
+/// Whether stage 3 produced evidence about the candidate, and if not, what the
+/// failure was.
+///
+/// `Some(kind)` means the record carries no sample for a single metric the suite
+/// names. `metrics::evaluate_from_traces` records a metric no trace could be scored
+/// for as an `na` verdict and an **empty** sample vector, so such a record exists,
+/// has a `unit`, an `evaluation` and a cost, and measures nothing — which is why
+/// `Evaluated` was the wrong answer for it.
+///
+/// The kind comes from the unscored reasons, not from the shape of the record:
+/// `infra_error` and `preempted` say nothing about the candidate, and an
+/// `OutcomeKind` that `counts_against_fitness` would make the environment's fault
+/// the candidate's.
+fn unevidenced(evaluated: &Evaluated, suite: &MetricSuite) -> Option<OutcomeKind> {
+    let measured = suite
+        .metrics
+        .iter()
+        .any(|metric| evaluated.samples(metric).is_some_and(|s| !s.is_empty()));
+    if measured {
+        return None;
+    }
+    let reflects_on_candidate = evaluated
+        .record
+        .unscored
+        .reason
+        .iter()
+        .any(|(reason, n)| *n > 0 && agent_metrics::reason_counts_against_candidate(reason));
+    Some(if reflects_on_candidate {
+        OutcomeKind::RunError
+    } else {
+        // Including an empty reason map: a record built from no trace at all says
+        // nothing about the candidate either.
+        OutcomeKind::InfraError
+    })
 }
 
 /// One recorded stage-2 attempt, as the calibration reads it back.
@@ -349,7 +394,104 @@ pub fn calibrate(history: &[Attempt], current: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use agent_contracts::metric::SuiteStage;
+    use agent_contracts::types::{FitnessRecord, Unscored, Verdict};
+    use agent_metrics::{Sample, def};
+
     use super::*;
+
+    /// A suite over one metric, and a record under it that measured `samples` of it.
+    fn record(samples: usize, reasons: &[(&str, u64)]) -> (Evaluated, MetricSuite) {
+        let cdef = def::cost();
+        let cref = def::metric_ref(&cdef).expect("a hashable definition");
+        let suite = def::suite(
+            "t",
+            SuiteStage::Full,
+            vec![cref.clone()],
+            def::constraint_set(&cref, 0.0, &cref, 1e9),
+            42,
+        )
+        .expect("a hashable suite");
+        let mine: Vec<Sample> = (0..samples)
+            .map(|i| Sample {
+                task: format!("task{i}"),
+                seed: i as i64,
+                value: 1.0,
+            })
+            .collect();
+        let unscored = Unscored {
+            n: reasons.iter().map(|(_, n)| n).sum(),
+            reason: reasons
+                .iter()
+                .map(|(reason, n)| ((*reason).to_owned(), *n))
+                .collect(),
+        };
+        let evaluated = Evaluated {
+            record: FitnessRecord {
+                unit: HashId::from_sha256([1; 32]),
+                evaluation: HashId::from_sha256([2; 32]),
+                metrics: BTreeMap::new(),
+                // What `evaluate_from_traces` records for a metric no trace could be
+                // scored for: `na`, and an empty sample vector that is still present.
+                verdicts: BTreeMap::from([(cref.clone(), Verdict::Na)]),
+                unscored,
+                judge_assisted: false,
+            },
+            samples: BTreeMap::from([(cref, mine)]),
+            suite: HashId::from_sha256([9; 32]),
+            price_table: HashId::from_sha256([11; 32]),
+        };
+        (evaluated, suite)
+    }
+
+    #[test]
+    fn a_record_with_a_sample_is_evidence_and_the_stage_passes() {
+        let (evaluated, suite) = record(3, &[("no_verdict", 1)]);
+        assert_eq!(unevidenced(&evaluated, &suite), None);
+    }
+
+    /// The defect: every run infra-failed, `samples` held `Some(&[])` rather than
+    /// `None`, C3's `NoSamples` guard never fired, and the funnel reported the
+    /// candidate `Evaluated` on a record carrying no evidence at all.
+    #[test]
+    fn a_record_that_measured_nothing_is_not_an_evaluation() {
+        let (evaluated, suite) = record(0, &[("infra_error", 180)]);
+        assert_eq!(
+            unevidenced(&evaluated, &suite),
+            Some(OutcomeKind::InfraError),
+            "the environment failed, not the candidate"
+        );
+        assert!(
+            !OutcomeKind::InfraError.counts_against_fitness(),
+            "so it must not be read as a result about the candidate"
+        );
+    }
+
+    #[test]
+    fn a_record_whose_runs_were_unscorable_is_the_candidates_own_doing() {
+        let (evaluated, suite) = record(0, &[("judge_unparsed", 4), ("no_verdict", 2)]);
+        assert_eq!(unevidenced(&evaluated, &suite), Some(OutcomeKind::RunError));
+    }
+
+    /// One infra failure among reasons that do reflect on the candidate does not
+    /// excuse it: the candidate still produced runs nothing could be read from.
+    #[test]
+    fn a_mixture_is_attributed_to_the_candidate() {
+        let (evaluated, suite) = record(0, &[("infra_error", 9), ("no_verdict", 1)]);
+        assert_eq!(unevidenced(&evaluated, &suite), Some(OutcomeKind::RunError));
+    }
+
+    #[test]
+    fn a_record_built_from_no_trace_at_all_says_nothing_about_the_candidate() {
+        let (evaluated, suite) = record(0, &[]);
+        assert_eq!(
+            unevidenced(&evaluated, &suite),
+            Some(OutcomeKind::InfraError),
+            "no trace is not a result"
+        );
+    }
 
     #[test]
     fn calibration_raises_the_threshold_when_low_scorers_always_fail() {

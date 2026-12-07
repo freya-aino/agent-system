@@ -230,13 +230,16 @@ async fn fixture(models: &[&str]) -> Fixture {
 }
 
 /// Run `n` generations, each followed by the archive commit, and return the
-/// placements the commits produced.
-async fn generations(f: &mut Fixture, n: usize) -> usize {
+/// placements the commits produced and every event the generations drafted.
+async fn generations(f: &mut Fixture, n: usize) -> (usize, Vec<agent_obs::sink::Draft>) {
     let mut placements = 0;
+    let mut events = vec![];
     for _ in 0..n {
-        f.loops
+        let produced = f
+            .loops
             .selection_step(&SHARD.to_owned())
             .expect("a generation");
+        events.extend(produced.events);
         for object in f.loops.new_objects().expect("minted") {
             let bytes = canon::object_bytes(object.tag, &object.value).unwrap();
             f.store
@@ -244,14 +247,14 @@ async fn generations(f: &mut Fixture, n: usize) -> usize {
                 .await
                 .expect("minted object lands");
         }
-        placements += f
+        let committed = f
             .loops
             .archive_commit(&SHARD.to_owned())
-            .expect("the commit runs")
-            .events
-            .len();
+            .expect("the commit runs");
+        placements += committed.events.len();
+        events.extend(committed.events);
     }
-    placements
+    (placements, events)
 }
 
 /// The hypothesis this kills: that a candidate and its incumbent are measured on
@@ -262,7 +265,7 @@ async fn generations(f: &mut Fixture, n: usize) -> usize {
 #[tokio::test]
 async fn candidates_measured_across_three_swarm_variations_are_paired_against_their_incumbents() {
     let mut f = fixture(&[agent_testkit::MODEL_A, agent_testkit::MODEL_B]).await;
-    let placements = generations(&mut f, 4).await;
+    let (placements, _) = generations(&mut f, 4).await;
     assert!(
         placements > 0,
         "a measured generation takes at least the cells nothing held"
@@ -291,12 +294,18 @@ async fn candidates_measured_across_three_swarm_variations_are_paired_against_th
 /// uncontested, and then refused every challenger for the rest of the run with
 /// `no shared (task, seed) pairs`, which is a statement about keys and was never
 /// true here.
+///
+/// C6's funnel now refuses such a candidate a stage earlier — a record with no
+/// sample under any of the suite's metrics is a typed failure, not an evaluation — so
+/// selection never commits it, the archive is never offered it, and it holds nothing
+/// at all. The spend is reported once per candidate by the stage that spent it
+/// instead of once per candidate per generation by the placement that refused it.
 #[tokio::test]
-async fn an_environment_where_every_run_fails_holds_no_cells_and_reports_its_members_unscored() {
+async fn an_environment_where_every_run_fails_places_nothing_and_says_so_where_it_spent() {
     // The connection offers only the other model, so every call is refused at the
     // broker: an environment fault, which C3 excludes from the evidence.
     let mut f = fixture(&[agent_testkit::MODEL_B]).await;
-    let placements = generations(&mut f, 4).await;
+    let (placements, events) = generations(&mut f, 4).await;
     assert_eq!(
         placements, 0,
         "a run that measured nothing may not take a cell, not even an empty one: an \
@@ -310,11 +319,33 @@ async fn an_environment_where_every_run_fails_holds_no_cells_and_reports_its_mem
         0,
         "no cell is occupied: {view}"
     );
-    let unscored = view["unscored"].as_array().unwrap().len() as u64;
+    assert_eq!(
+        view["held"].as_u64().unwrap(),
+        0,
+        "and nothing is held: a candidate the funnel refused was never selected into \
+         the population, so the archive is not asked to place it and does not have to \
+         refuse it once per candidate per generation: {view}"
+    );
+
+    // What the budget bought, said once per candidate by the stage that spent it.
+    let outcomes: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|e| e.kind == "experiment_outcome")
+        .map(|e| &e.data)
+        .collect();
+    assert!(!outcomes.is_empty(), "the generations funnelled children");
     assert!(
-        unscored > 0 && unscored == view["held"].as_u64().unwrap(),
-        "and every member it holds is reported as unscored, which is what they are — \
-         a view that called them measured is what left an operator reading 3,331 \
-         identical pairing refusals: {view}"
+        outcomes.iter().all(|o| o["kind"] == "infra_error"),
+        "every one of them is the environment's failure and not the candidate's: {:?}",
+        outcomes
+            .iter()
+            .map(|o| o["kind"].clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| o["result"]["unscored"]["reason"]["infra_error"].as_u64() > Some(0)),
+        "and each says why, with its count: {outcomes:?}"
     );
 }
