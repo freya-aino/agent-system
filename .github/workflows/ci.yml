@@ -150,7 +150,12 @@ jobs:
     needs: [workspace, scope]
     if: needs.scope.outputs.live == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 15, not 10: the tier runs serially against one node — six browsers holding
+    # six event streams open while a generation runs every second was a load test,
+    # not a smoke tier — and a live read waits on a fold rather than on an
+    # interception. A serial run measured 1.4 minutes; the margin is for the node
+    # being slower under a runner than under a laptop.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2

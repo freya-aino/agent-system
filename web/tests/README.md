@@ -125,12 +125,25 @@ by `Principal::authorize` comparing `Role::Viewer` against
 check — everywhere else a 403 says what the test's author wanted it to say. It also
 leaves the node as it found it, because a refused mutation changed nothing.
 
-Two things to know before blaming a flake on the tier. The `live` project's timeout
-is 40s, not the mocked tier's 20s, because a live read waits on a fold the writer
-has not published yet and the views poll on a 15s floor. And **`GET /archive` gets
-slow on a long-lived node**: 1-15ms at the first commit, 17s at generation 60 on
-this laptop, so a tier run against a node left up for an hour times out where CI's
-seconds-old node does not. That is the service's own characteristic, not the test's.
+Three things to know before blaming a flake on the tier.
+
+**It runs serially**, unlike the mocked tier. Six browsers against one dev node is
+a load test: each holds an `/events/subscribe` connection open while the node runs
+a generation every second with four run workers, and what that produced was four
+tests timing out on pages that had in fact rendered. Serially the same six pass
+with no retry in 1.4 minutes.
+
+**The `live` timeout is 90s**, against the mocked tier's 20s, because a live read
+waits on a fold the writer has not published yet and the views poll on a 15s floor.
+
+**The node is slow while it is working**, and the tier is the first thing that
+measured it. `GET /archive` costs 1-15ms at the first commit, 10s after a few
+minutes of generations and 17s at generation 60 on this laptop. Loading the page
+itself took 37s in one serial run — the same run in which two trivial assertions
+cost 2.4s — which is request latency, not rendering: `Service` is behind one mutex
+and the search loops hold it, so a read queues behind whatever generation is
+running. Both are the service's own characteristics, worth fixing on their own
+account, and the tier's timeout accommodates them rather than hiding them.
 
 A caution for whoever extends the tier: a config with no `[[connections]]` block
 starts cleanly and then fails a generation later, because nothing can dispatch and

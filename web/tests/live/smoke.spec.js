@@ -55,8 +55,14 @@ test('@live the live feed delivers the events the seeded node wrote', async ({ p
   // Connected and at a cursor: the indicator distinguishes a quiet system from a
   // broken feed, and against a running search neither "live" nor a cursor can be
   // faked by an empty list.
+  //
+  // A longer wait than the 5s `expect` default, named rather than inherited: the
+  // reader backs off and doubles on a failed connect (`lib/api/feed.js`), so a
+  // first attempt that lost a race with the node's own generation loop shows
+  // "reconnecting" for a backoff before it shows "live". Observed once in a serial
+  // run, which is why it is a timeout and not a retry.
   const indicator = page.locator('header .feedstate.live')
-  await expect(indicator).toBeVisible()
+  await expect(indicator).toBeVisible({ timeout: 30_000 })
   await expect(indicator).toContainText(/live · \d+/)
   await indicator.click()
   // The drawer holds the tail. `/events/subscribe` replays the ring the node folded
