@@ -21,7 +21,7 @@
   import Spark from '../lib/Spark.svelte'
   import { listDeployments } from '../lib/api/routes.js'
   import { resource } from '../lib/stores/resource.js'
-  import { ms, pct, short } from '../lib/api/format.js'
+  import { ms, short } from '../lib/api/format.js'
 
   /** What the read model keeps per deployment (`crates/s1/src/readmodel.rs`). */
   const CAPACITY_WINDOW = 240
@@ -98,7 +98,7 @@
                   />
                 </td>
                 <td class="note" class:bad={latest.observed_p99 > latest.target_p99}>
-                  {ms(latest.observed_p99)} against a {ms(latest.target_p99)} target
+                  against a {Math.round(latest.target_p99)}ms target
                 </td>
               </tr>
               <tr>
@@ -107,18 +107,14 @@
                   <Spark points={series.map((sample) => sample.internal_share * 100)} unit="%" />
                 </td>
                 <td class="note">
-                  now {pct(latest.internal_share)} — because
-                  <strong class="why">{latest.reason}</strong>
+                  because <strong class="why">{latest.reason}</strong>
                 </td>
               </tr>
               <tr>
                 <th>preempted</th>
                 <td><Spark points={series.map((sample) => sample.preempted)} /></td>
                 <td class="note">
-                  internal work stood down for front-facing traffic {latest.preempted} time{latest.preempted ===
-                  1
-                    ? ''
-                    : 's'} in the last sample
+                  internal work stood down for front-facing traffic, in the last sample
                 </td>
               </tr>
               <tr>
@@ -134,7 +130,9 @@
                 <th>SLO breaches</th>
                 <td><Spark points={series.map((sample) => sample.breaches)} /></td>
                 <td class="note" class:bad={latest.breaches > 0}>
-                  {latest.breaches} in the last sample
+                  {latest.breaches > 0
+                    ? 'the target was missed in the last sample'
+                    : 'the target held through the last sample'}
                 </td>
               </tr>
             </tbody>
@@ -186,9 +184,12 @@
     padding: var(--s1) var(--s4) var(--s1) 0;
     vertical-align: middle;
   }
+  /* The sentence takes the slack, so the label, the series and the reading stay
+     together instead of spreading across a desk-width row. */
   .note {
     color: var(--fg-3);
     font-size: var(--t-sm);
+    width: 100%;
   }
   /* The cause, in the surface colour and not a warning colour: it is the sentence
      that decides which way to act, not a fault in itself. */

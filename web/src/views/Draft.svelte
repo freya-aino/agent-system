@@ -220,6 +220,7 @@
   table {
     border-collapse: collapse;
     width: 100%;
+    max-width: 44rem;
     font-size: var(--t-sm);
     margin-bottom: var(--s4);
   }

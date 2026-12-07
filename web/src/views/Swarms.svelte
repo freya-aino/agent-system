@@ -108,7 +108,7 @@
     {:else}
       {@const front = cohort(deployment, true)}
       <p class="said">
-        <code title={deployment.bundle}>{short(deployment.bundle)}</code>
+        deployment <code title={deployment.bundle}>{short(deployment.bundle)}</code>
       </p>
       {#if !front.length}
         <p class="none">No member is serving traffic in this deployment.</p>
@@ -307,6 +307,13 @@
   }
   tbody tr:last-child td {
     border-bottom: 0;
+  }
+  /* Live fitness is last and widest, so it takes the slack: at desk width the
+     other five columns would otherwise spread across the panel and a row would be
+     read in two halves. */
+  th:last-child,
+  td:last-child {
+    width: 100%;
   }
   .num {
     text-align: right;

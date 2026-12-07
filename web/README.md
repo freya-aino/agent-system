@@ -65,8 +65,12 @@ router would need the service's route table changed for the sake of the URL bar,
 the fragment never reaches the service.
 
 Operations answers three of the inventory's routes because it is still one page
-holding Experiments, Budgets and Safety. Splitting it is part of porting the six old
-views off `Fetch.svelte`.
+holding Experiments, Budgets and Safety. Splitting it is part of porting it off
+`Fetch.svelte`, which it and Promotions are the last two views on. The rest read
+through `lib/stores/resource.js` and render in `lib/components/Panel.svelte`, which
+is what makes rule 4's sentence a component rather than a convention: the panel
+renders `Projection` after its body, so a view cannot show a figure without showing
+what the figure is and when it was read.
 
 ## Rules this UI follows
 
