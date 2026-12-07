@@ -122,6 +122,65 @@ stderr, and publishes the figure as `search` on `GET /healthz`; the shell render
 it. The compose ceiling was `5` and is `500`, because the fake provider prices a run
 at a fraction of a cent and five dollars is about a thousand generations.
 
+### The archive replay fold
+
+**The other cause of the empty archive, and the one that was real.** C5's
+`rebuild::replay` reconstructs a view from the log, and its input is not an `Event`:
+a placement needs the Unit's body *and* the `Evaluated` record its cell was decided
+on. The log carried only the `evaluation` *hash* — which names the evaluation
+**spec**, the same hash for every member of the population — and nothing stored the
+record behind it. So `SearchSnapshot::rebuilt` was hardcoded `false`, a restarted
+writer started from an empty view, and `GET /archive`'s coverage could only ever mean
+"since this writer started". A restarted thousand-generation population and a search
+that started a minute ago served the same body.
+
+Two things close it, and neither puts a payload in the log.
+
+- **The record is an object.** An `Evaluated` goes into the store under
+  `DomainTag::Evaluation`, addressed by the hash of its own bytes. Its own tag, for
+  the reason `Policy` has one: a `MetricDef`'s bytes and a measurement under that
+  definition must not be readable as each other. The whole `Evaluated` and not the
+  `FitnessRecord` with its samples in a blob, which is what `Evaluated`'s own doc
+  suggested: a blob is expirable (`blob_expired` is a tombstone) and a paired
+  dominance test cannot be recomputed from summary statistics, so an expiry would
+  silently make a cell unreplayable.
+- **The log says what the archive was shown.** `archive_recorded` is one event per
+  archive commit — the `(unit, record)` pairs it applied, in the order it applied
+  them, under the spec they were applied to. Not derivable from `elite_replaced`,
+  which names only the cells that *changed* while a view is every entry ever
+  registered; not derivable from `committed` either, because which members a
+  generation had measured evidence for is not in the log, and a replay that guessed
+  would disagree with `archive_commit` — the one thing `rebuild::apply` being the
+  shared path exists to prevent. The event is appended even when nothing was shown,
+  because it is also the generation boundary and dwell is counted in boundaries.
+
+The ordering is the writer's: `persist_records` stores the record objects **before**
+`archive_commit` runs, and a store failure skips the commit rather than dropping its
+events — the view is already mutated by the time a draft exists, so dropping drafts
+would leave the process holding cells the log cannot name.
+
+**`rebuilt` means one thing and `rebuild` is the evidence for it.** The boolean
+answers "is `coverage` lifetime coverage"; beside it, `rebuild.state` is `rebuilt`,
+`partial` or `empty` with the counts behind it — `named`, `shown`, `missing`,
+`refused`, `under_other_spec`, `through_seq`. A single flag had to stand for three
+situations, and `partial` is the one that matters: a record the store cannot produce
+is a placement this view does not make, and rounding that up to `rebuilt` would put a
+coverage figure on a sheet the log contradicts. `under_other_spec` is what tells
+"empty because the descriptor changed" from "empty because nothing has happened".
+
+**An old log still opens.** A log written before this change names no record, so the
+fold finds nothing, the archive starts empty, the start-up line says so and
+`rebuild.state` is `empty` with `through_seq` proving the log was not. Refusing to
+start over one would have been a migration nobody asked for. **Backfilling is not
+done and does not fall out for free:** the records are gone — they were never
+stored — and reconstructing them would mean re-evaluating every historical member
+against the suite, which is spend, not a fold.
+
+`crates/s1/tests/archive_replay.rs` is the claim: a writer takes cells over two
+generations, is dropped, and is rebuilt from its own log alone with the same occupied
+cells, the same elites and the same `since` — equality against the pre-restart
+snapshot, not a coverage count that happens to agree.
+
 ### `[search]`'s two mandatory hashes, and what the set ships for them
 
 `config_ref` and `gate_policy` are mandatory and the seed set used to ship neither,
@@ -183,8 +242,7 @@ an admitted one; there is CI and a committed devenv.
 **Still open:** selection evaluating inside the writer rather than through the queue
 it now has, and a campaign step running every slice under one claim — the same
 decision twice, and both are design decisions rather than refactors; `build_bundle`,
-which needs a router seed no seed set ships; the archive as a projection nothing
-rebuilds at start-up, because nothing stores the `FitnessRecord` a replay needs;
+which needs a router seed no seed set ships;
 M7's last boot blocker, which is an approval; Swarms for the research and document
 seeds, and the quality metric that telling two search methods apart would need.
 
@@ -201,7 +259,7 @@ the code is rather than as the design intends:
 | driver-fc Firecracker | yes (54/55 tests run anywhere) | linked and checked at start-up; cannot boot without a vsock guest |
 | C4 store: disk/S3/Postgres, log, leases, genealogy | yes | **yes** (S1; Postgres/S3 behind cargo features) |
 | C3 metrics, paired statistics, calibration | yes | partly |
-| C5 archive / MAP-Elites | yes | **yes** (`plugins::Archive`, `[search.archive]`); the view is not rebuilt at start-up and has no route |
+| C5 archive / MAP-Elites | yes | **yes** (`plugins::Archive`, `[search.archive]`); the view is folded from the log at start-up (`archive::replay_input`, `Loops::rebuild_archive`) and served by `GET /archive` |
 | C6 optimizer: funnel, operators, racing | yes | **yes** (`s1::loops`) |
 | C7 meta-optimizer: MCMC, QD, RL | yes | **yes** (`plugins::MetaOptimizer`, `[search.campaign]`); RL runs under a policy restored from the log, and is refused without one |
 | C13 swarm | yes | **yes** (the evaluation environment) |
@@ -910,12 +968,10 @@ running beside a campaign step would be two selections over one population.
 
 **Still open here:**
 
-- **The archive is a projection nothing rebuilds.** C5's `rebuild::replay` needs
-  each placement's `Evaluated` record and the log carries only the `evaluation`
-  *hash*; nothing in this service stores the `FitnessRecord` behind it. So a
-  restarted writer starts with an empty view and refills it as the population is
-  measured again. Registering every member at the bottom of every axis instead
-  would claim a coverage the evidence does not support, so it does not.
+- **Closed: the archive is a projection, and it is rebuilt.** See *The archive
+  replay fold* in the State section above. What is left of it is backfilling —
+  a log written before `archive_recorded` names no record, so the generations it
+  holds cannot be replayed and a restart over one starts empty and says so.
 - **An archive that holds nothing does not say why.** Since C6's funnel refuses a
   candidate that measured nothing, selection never commits it and the archive is
   never offered it, so a broken environment now reads `held: 0, unscored: []` — the
