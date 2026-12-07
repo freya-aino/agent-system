@@ -12,13 +12,14 @@ use agent_contracts::types::{
     Distribution, FitnessRecord, HashId, MetricRef, TaskId, Unscored, Verdict,
 };
 use agent_contracts::unit::Unit;
+use serde::{Deserialize, Serialize};
 
 use crate::error::MetricsError;
 use crate::extract::{Scope, value_of};
 
 /// One per-`(task, seed)` observation. The pair is the identity a paired test joins
 /// on, so both travel with the value even when a metric ignores them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     pub task: TaskId,
     pub seed: i64,
@@ -31,7 +32,15 @@ pub struct Sample {
 /// test needs the values. Whoever persists this puts `samples` in a blob and fills in
 /// each `Distribution.samples_ref` — the record stays the thing that is stored, and
 /// this stays the thing that is compared.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// **Serializable as one value**, because that is what a replay needs: S1 stores the
+/// whole of it as a content-addressed object under `DomainTag::Evaluation` and an
+/// `archive_recorded` event names it by address, so an archive cell can be
+/// reconstructed with the paired test that decided it. Splitting the samples into a
+/// blob would not do — a blob is expirable (`blob_expired` is a tombstone), and the
+/// dominance decision cannot be recomputed from summary statistics, so an expiry
+/// would silently make a cell unreplayable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Evaluated {
     pub record: FitnessRecord,
     pub samples: BTreeMap<MetricRef, Vec<Sample>>,

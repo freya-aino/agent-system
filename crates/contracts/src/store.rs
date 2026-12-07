@@ -257,7 +257,7 @@ pub fn indexed_field(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "committed" | "retired" | "quarantined" => "unit",
         "pool_admitted" | "pool_evicted" => "pool",
-        "elite_replaced" => "archive",
+        "elite_replaced" | "archive_recorded" => "archive",
         "shard_split" => "from",
         "funnel_stage" => "unit",
         "generation" => "population",
