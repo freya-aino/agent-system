@@ -63,6 +63,11 @@ export default defineConfig({
       // projection that answers it. A second retry would start hiding a flake
       // that is really a bug.
       retries: 1,
+      // Longer than the mocked tier's 20s, because a live read waits on a fold
+      // the writer has not published yet and the views poll on a 15s floor. An
+      // interception can be instant; a projection cannot, and shortening this
+      // would only move the wait into a failure message that named the browser.
+      timeout: 40_000,
       use: {
         baseURL: 'http://127.0.0.1:8080',
         trace: 'retain-on-failure',
