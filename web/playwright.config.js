@@ -10,6 +10,8 @@
 // a binary with a seeded fixture is CI's to bring up (see tests/README.md).
 import { defineConfig } from '@playwright/test'
 
+import { PREVIEW_ORIGIN, PREVIEW_PORT } from './tests/support/preview-port.js'
+
 // `npx playwright install` downloads a generically linked Chromium, which NixOS
 // cannot execute. Where the browser comes from the package manager instead, its
 // path is passed in rather than guessed at: a config that searched for a browser
@@ -29,9 +31,20 @@ const webServer = process.env.PLAYWRIGHT_NO_WEBSERVER
       // project's own config; only the preview server is configured here, because
       // preview inherits the dev proxy and the mocked tier must not forward
       // anything (see tests/support/preview.config.js).
-      command: 'npm run build && npx vite preview --config tests/support/preview.config.js',
-      url: 'http://127.0.0.1:4173/',
-      reuseExistingServer: !process.env.CI,
+      // The port is the checkout's, not 4173, because parallel worktrees collided
+      // on it; `--port` passes it explicitly so the preview config and this file
+      // cannot disagree about which one was meant (see tests/support/preview-port.js).
+      command:
+        'npm run build && npx vite preview --config tests/support/preview.config.js' +
+        ` --port ${PREVIEW_PORT}`,
+      url: `${PREVIEW_ORIGIN}/`,
+      // Never reused, including locally. Reuse skips the `npm run build` in the
+      // command above, so an already-running preview — another worktree's, or one
+      // left behind by an interrupted run — turns this tier into a pass about a
+      // bundle nobody built. With the port per checkout and `strictPort` in the
+      // preview config, a leftover server is now a refusal to start that names the
+      // port instead of a green run against the wrong `dist/`.
+      reuseExistingServer: false,
       timeout: 120_000,
     }
 
@@ -51,7 +64,7 @@ export default defineConfig({
       // `@live` tests need the binary; they are the other project's.
       grepInvert: /@live/,
       use: {
-        baseURL: 'http://127.0.0.1:4173',
+        baseURL: PREVIEW_ORIGIN,
         trace: 'retain-on-failure',
         launchOptions,
       },
