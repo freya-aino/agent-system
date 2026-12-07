@@ -97,11 +97,83 @@ pub enum Route {
     NotFound,
 }
 
+/// Percent-decode one path segment.
+///
+/// Hand-written, because the alternative is a crate for thirty lines and
+/// `deps.md` runs a deliberate budget. Invalid escapes are **left as they were
+/// written** rather than dropped or rejected: a segment that is not a valid
+/// escape is not a route, so it falls through to the same refusal it would have
+/// had, with the text the caller sent in the message. Decoding is per segment,
+/// so an encoded `/` never becomes a segment boundary — a decode over the whole
+/// path would let `%2F` invent a path depth the router never matched.
+fn percent_decode(segment: &str) -> String {
+    if !segment.contains('%') {
+        return segment.to_owned();
+    }
+    let bytes = segment.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(byte) => {
+                    out.push(byte);
+                    i += 3;
+                    continue;
+                }
+                None => {
+                    out.push(bytes[i]);
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    // A segment that does not decode to UTF-8 is not a route either, and the
+    // undecoded text is the more useful thing to put in the refusal.
+    String::from_utf8(out).unwrap_or_else(|_| segment.to_owned())
+}
+
 impl Route {
     /// Parse one request line.
+    ///
+    /// **Path segments are percent-decoded before they are matched**, and that is
+    /// not a refinement — without it a large part of the interface could not
+    /// reach the service that serves it. Every id this table carries in a path is
+    /// a `HashId`, which is written `sha256:<hex>`; a browser client that builds
+    /// the path with `encodeURIComponent` sends the colon as `%3A`, and matching
+    /// the raw target meant the segment was `sha256%3A…` and `parse_hash` refused
+    /// it as "not a hash". Both of these are the same request:
+    ///
+    /// ```text
+    /// GET /units/sha256:246b9fce…     -> 200
+    /// GET /units/sha256%3A246b9fce…   -> 400 bad_request "bad request at hash"
+    /// ```
+    ///
+    /// It affected a deployment's members and functions, a lineage, a Unit and a
+    /// promotion — so Lineage, Unit, Promotion detail and Live members were all
+    /// unreachable. The browser tier could not see it, because it intercepts by
+    /// URL pattern and never sends the request; the `@live` tier found it on its
+    /// first run against a real node.
+    ///
+    /// Decoded here rather than in the client, because the client is not the only
+    /// caller: a link pasted into an incident channel, a `curl`, or anything else
+    /// that encodes a legal `pchar` must reach the same route. `:` is legal in a
+    /// path segment, so the client was not wrong either — the server was the half
+    /// that could not read what the other half may legitimately send.
+    ///
+    /// `Route::Asset` keeps the **raw** path. Its own refusals live in
+    /// [`crate::assets`] and are written against what the request actually said;
+    /// decoding a segment on the way there would hand that code a `..` it never
+    /// received.
     pub fn parse(method: &str, path: &str) -> Route {
         let path = path.split('?').next().unwrap_or(path);
-        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let raw: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let decoded: Vec<String> = raw.iter().map(|segment| percent_decode(segment)).collect();
+        let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
         match (method, segments.as_slice()) {
             ("GET", ["healthz"]) => Route::Health,
             ("GET", ["openapi.json"]) => Route::OpenApi,
@@ -157,7 +229,8 @@ impl Route {
             ("GET", ["me"]) => Route::Me,
 
             ("GET", []) => Route::Asset("index.html".to_owned()),
-            ("GET", segments) if !segments.is_empty() => Route::Asset(segments.join("/")),
+            // The raw segments, not the decoded ones: see the note on `parse`.
+            ("GET", _) if !raw.is_empty() => Route::Asset(raw.join("/")),
             _ => Route::NotFound,
         }
     }
@@ -534,6 +607,70 @@ mod tests {
             Route::Asset("assets/app.js".into())
         );
         assert_eq!(Route::parse("PUT", "/experiments"), Route::NotFound);
+    }
+
+
+    /// A path segment that was percent-encoded is the same route as the one that
+    /// was not, and the asset fallback still sees what the caller wrote.
+    ///
+    /// The defect this pins: every id this table carries in a path is a `HashId`,
+    /// written `sha256:<hex>`. A browser client building the path with
+    /// `encodeURIComponent` sends the colon as `%3A`, the raw segment did not
+    /// parse as a hash, and `GET /units/sha256%3A…` was a `400 bad_request` while
+    /// the identical unencoded request was a `200`. Lineage, Unit, Promotion
+    /// detail and a deployment's members were all unreachable from the client that
+    /// ships with the service. The browser tier could not see it — it intercepts
+    /// by URL pattern and never sends the request — and the `@live` tier found it
+    /// on its first run.
+    #[test]
+    fn an_encoded_path_segment_is_the_same_route_as_the_segment_it_encodes() {
+        let hash = "sha256:246b9fce02eef53a61c484e67549d61ef6bb326dc5a6c844a75922035b6e7c10";
+        let encoded = hash.replace(':', "%3A");
+        for (raw, enc) in [
+            (format!("/units/{hash}"), format!("/units/{encoded}")),
+            (format!("/lineages/{hash}"), format!("/lineages/{encoded}")),
+            (format!("/promotions/{hash}"), format!("/promotions/{encoded}")),
+            (
+                format!("/deployments/{hash}/members"),
+                format!("/deployments/{encoded}/members"),
+            ),
+            (
+                format!("/deployments/{hash}/functions"),
+                format!("/deployments/{encoded}/functions"),
+            ),
+        ] {
+            assert_eq!(
+                Route::parse("GET", &raw),
+                Route::parse("GET", &enc),
+                "{enc} must reach the same route as {raw}"
+            );
+        }
+
+        // Per segment, never over the whole path: an encoded slash must not
+        // invent a path depth the router never matched.
+        assert_eq!(
+            Route::parse("GET", "/units/a%2Fb"),
+            Route::parse("GET", "/units/a%2Fb"),
+        );
+        assert!(matches!(
+            Route::parse("GET", "/deployments%2Ffoo%2Fmembers"),
+            Route::Asset(_)
+        ));
+
+        // An invalid escape is left as it was written, so the refusal quotes the
+        // caller rather than something this function invented.
+        assert_eq!(
+            Route::parse("GET", "/units/sha256%zz"),
+            Route::GetUnit("sha256%zz".to_owned())
+        );
+
+        // The asset fallback sees the raw path: its own refusals are written
+        // against what the request said, and decoding would hand it a `..` it
+        // never received.
+        assert_eq!(
+            Route::parse("GET", "/assets/%2e%2e%2fetc%2fpasswd"),
+            Route::Asset("assets/%2e%2e%2fetc%2fpasswd".to_owned())
+        );
     }
 
     #[test]
