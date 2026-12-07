@@ -1278,13 +1278,18 @@ async fn open_search(
 /// the `[search.archive]` section, which is read above. Folding first and filtering
 /// after would hold every archive's records for a shard that may carry several.
 ///
-/// **Every failure here is reported and none of them is fatal.** A log that names no
+/// **A shortfall in the evidence is reported and never fatal.** A log that names no
 /// record is the state of a new population *and* of a log written before the archive
 /// recorded what it was shown; refusing to start over the second would be a
 /// migration nobody asked for. A record the store cannot produce is one placement
 /// this view does not make. In both cases the view is the honest subset and
 /// `GET /archive` says which it is — `rebuild.state` and the counts behind it — so
 /// the coverage figure is never rounded up to a lifetime claim it cannot support.
+///
+/// What *is* fatal is the replay refusing outright: an environment that names no
+/// definition for the metric the archive selects on cannot decide a cell, now or in
+/// any later generation, so it fails the start rather than running a search whose
+/// every commit refuses.
 async fn rebuild_archive(
     store: &Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
     loops: &mut Loops,

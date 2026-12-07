@@ -694,10 +694,10 @@ impl Loops {
             for (unit, record) in commit {
                 let (Some(unit), Some(record)) = (input.units.get(unit), input.records.get(record))
                 else {
-                    // `replay_input` drops a pair it could not dereference, so this
-                    // is unreachable unless the two disagree. Counted as missing
-                    // rather than silently skipped: the alternative is a coverage
-                    // figure that claims a record nobody read.
+                    // `replay_input` drops the pairs it could not dereference and
+                    // counts them, so a pair that reaches here with nothing behind
+                    // it cannot happen. It is skipped rather than unwrapped: a panic
+                    // in a start-up fold would take the node down over a projection.
                     continue;
                 };
                 let committed = agent_archive::rebuild::Replayed::Committed {

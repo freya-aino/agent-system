@@ -139,7 +139,7 @@ pub struct SearchSnapshot {
 ///
 /// Every field is a count of something the log named, so a reader can check the
 /// claim rather than take it: `named` is what the log asked for, `shown` is what the
-/// store could produce, and the rest account for the difference.
+/// view was given again and placed, and `missing` and `refused` are the difference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SnapshotRebuild {
     pub state: RebuildState,
@@ -149,8 +149,8 @@ pub struct SnapshotRebuild {
     pub generations: u64,
     /// `(unit, record)` pairs those commits named.
     pub named: u64,
-    /// Of those, the ones whose `Evaluated` object **and** Unit body the store
-    /// produced, so the view could be shown them again.
+    /// Of those, the ones the view was shown again and placed. `named` is
+    /// `shown + refused + missing`.
     pub shown: u64,
     /// Pairs the store could not produce. Each one is a placement this view does not
     /// make: a cell resting on evidence nobody can dereference is the one thing

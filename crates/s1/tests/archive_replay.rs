@@ -320,11 +320,15 @@ async fn a_writer_rebuilt_from_its_own_log_comes_back_with_the_same_cells() {
     );
     assert_eq!(after.rebuild.generations, 2, "{:?}", after.rebuild);
     assert_eq!(
-        after.rebuild.named, after.rebuild.shown,
-        "every record the log named was dereferenced, which is the only thing that \
-         makes `rebuilt` true"
+        after.rebuild.named,
+        after.rebuild.shown + after.rebuild.refused,
+        "every record the log named was dereferenced and shown again: {:?}",
+        after.rebuild
     );
-    assert_eq!(after.rebuild.missing, 0);
+    assert_eq!(
+        after.rebuild.missing, 0,
+        "nothing was missing, which is the only thing that makes `rebuilt` true"
+    );
     assert!(
         after.rebuild.through_seq > 0,
         "the fold says how far into the log it read: {:?}",
