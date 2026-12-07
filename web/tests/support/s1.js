@@ -163,6 +163,15 @@ export async function mockS1(page, options = {}) {
     '**/jobs': 'jobs',
     '**/experiments': 'experiments',
     '**/killswitch': 'killswitch',
+    // The three routes the generator grew with them. Until it did, the browser tier
+    // had no mock for any of them at all: the fixture test lists its fixtures and
+    // does not enumerate `routes()`, so three routes landed with no body here and
+    // nothing failed.
+    '**/campaigns': 'campaigns',
+    '**/rl': 'rl',
+    // With a query, because this is the one read that is paged and filtered: the
+    // glob has to match `?kind=…&limit=…&cursor=…`.
+    '**/events/history*': 'events_history',
   }
   // Two reads are served from a case composed out of the golden shape, because the
   // dev binary the generator runs against has no promotion queue and only one
@@ -225,22 +234,30 @@ export async function mockS1(page, options = {}) {
   })
 }
 
-/** Open a view directly. The hash is the route, which is also how an operator
- * pastes a view into an incident channel. */
 /**
- * Open the event drawer.
+ * Go to the lines.
  *
- * The feed used to be a permanent column, so a test could assert against it the
- * moment the page loaded. `SPEC.md` moved it: the shell keeps the indicator, which
- * is what an operator needs at rest, and the lines are a drawer opened from it. The
- * behaviour under test did not change, only where it is read from.
+ * The feed has been three things: a permanent column, then a drawer of twelve
+ * lines, and now Audit — a filterable surface over the whole query grammar, which
+ * is what the inventory asks of it. The shell keeps the indicator, because that is
+ * what an operator needs at rest, and the indicator is a link to here. What the
+ * tests assert about the feed did not change; `FEED` is where they read it.
+ *
+ * The indicator is followed rather than navigated past, so a test that passes is
+ * also evidence that the link from the shell reaches the lines.
  */
 export async function openFeed(page) {
-  const toggle = page.locator('button.feedstate')
-  await toggle.waitFor()
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-  await page.locator('aside').waitFor()
+  const indicator = page.locator('header .feedstate')
+  await indicator.waitFor()
+  await indicator.click()
+  await page.locator(FEED).waitFor()
 }
+
+/** Where the live window's rows and its boundaries are read. */
+export const FEED = 'section.pane'
+
+/** Open a view directly. The hash is the route, which is also how an operator
+ * pastes a view into an incident channel. */
 
 export async function openView(page, view) {
   await page.goto(`/#${view}`)

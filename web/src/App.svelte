@@ -18,6 +18,8 @@
   // the page: a second would hold a second cursor, and "am I seeing events at all"
   // would have two answers.
   import Archive from './views/Archive.svelte'
+  import Audit from './views/Audit.svelte'
+  import Campaigns from './views/Campaigns.svelte'
   import Overview from './views/Overview.svelte'
   import Served from './views/Served.svelte'
   import Swarms from './views/Swarms.svelte'
@@ -29,7 +31,7 @@
   import Refusal from './lib/components/Refusal.svelte'
   import { href, route } from './lib/router.js'
   import { announceSession, health, money, setToken, token } from './lib/api.js'
-  import { acknowledgeLag, feed, isBoundary, start, stopFeed, WINDOW } from './lib/stores/feed.js'
+  import { feed, start, stopFeed } from './lib/stores/feed.js'
 
   // Which component answers which route name. The names are the router table's, not
   // this file's: a name here that the table does not carry would be a view nothing
@@ -44,21 +46,25 @@
     served: Served,
     members: Swarms,
     archive: Archive,
+    campaigns: Campaigns,
     promotions: Promotions,
     allocation: Allocation,
     capacity: Capacity,
     experiments: Operations,
     budgets: Operations,
     safety: Operations,
+    audit: Audit,
   }
 
   // The rail, in the inventory's order. `names` is every route the entry is the
   // current one for, so a deep link into a parameterised route still marks its
   // section — `#/promotions/<id>` is Promotions.
   //
-  // Campaigns and Audit are in the inventory and have no view. They are listed and
-  // marked, not hidden: a rail that silently omitted them would make "this interface
-  // has no audit view" indistinguishable from "I cannot find it".
+  // An entry whose routes have no view is listed and **marked**, not hidden: a rail
+  // that silently omitted one would make "this interface has no view for that"
+  // indistinguishable from "I cannot find it". Campaigns and Audit carried that
+  // marker and no longer do, because they are built; the three routes still marked
+  // are promotion detail, lineage and unit.
   const RAIL = [
     { to: '/', names: ['overview'], label: 'Overview' },
     { to: '/served', names: ['served'], label: 'Served surface' },
@@ -90,10 +96,6 @@
   let unroutedReason = 'unknown'
   $: unroutedReason = $route.name === 'unknown' ? 'unknown' : 'unbuilt'
 
-  // The strip shows the tail of the feed. Events only — no payloads, because a
-  // `no_sample` run has none and there is no privileged view that would show one
-  // anyway.
-  //
   // The reader is restarted whenever the token changes: the feed is an
   // authenticated read, so a session that begins without a token is refused, and
   // waiting out the reader's backoff would make entering one look like it had not
@@ -123,12 +125,6 @@
     // No `hashchange` listener here: the `route` store owns that subscription, and a
     // second one would be a second answer to what the URL currently is.
   }
-
-  let feedOpen = false
-
-  // The tail, not the window. Twelve lines in a 20rem column; the rest of the 1000
-  // the ring holds are Audit's to show, which is why this says which it is.
-  $: tail = $feed.lines.slice(0, 12)
 
   // The first-run hint.
   //
@@ -161,18 +157,21 @@
   <div class="session">
     <!-- Whether the feed is connected, and where it has read to. A quiet system and
          a broken feed are indistinguishable in a list that is merely empty, so the
-         shell says which this is whatever view is open. -->
-    <button
+         shell says which this is whatever view is open.
+         An anchor and not a button: it leads to Audit, which is where the lines
+         live now, and middle-click and copy-link are how an operator moves around a
+         surface they watch all day. -->
+    <a
       class="feedstate"
       class:live={$feed.connected}
       class:lagged={$feed.lagged}
-      aria-expanded={feedOpen}
-      on:click={() => (feedOpen = !feedOpen)}
+      href={href('/audit')}
+      title="the events themselves, filterable, in Audit"
     >
       <i class="pip"></i>
       {$feed.connected ? `live · ${$feed.cursor}` : 'reconnecting'}
       {#if $feed.lagged}· behind{/if}
-    </button>
+    </a>
 
     {#if status}
       {#if status.ok}
@@ -281,57 +280,15 @@
   {/if}
 </main>
 
-{#if feedOpen}
-  <aside aria-label="recent events">
-    <header>
-      <h2>Recent events</h2>
-      <button class="close" on:click={() => (feedOpen = false)} aria-label="close">×</button>
-    </header>
-    {#if $feed.lagged}
-      <p class="bad">
-        Fell behind the window{$feed.oldest != null ? ` (oldest ${$feed.oldest})` : ''}. What
-        came before is the store's to answer, not this feed's.
-        <button on:click={acknowledgeLag}>acknowledge</button>
-      </p>
-    {/if}
-    {#if $feed.error}
-      <p class="muted">{$feed.error}</p>
-    {/if}
-    {#if !tail.length}
-      <p class="muted">Nothing yet.</p>
-    {:else}
-      <ul>
-        {#each tail as line}
-          {#if isBoundary(line)}
-            <!-- An explicit boundary, never a silent gap. -->
-            <li class="boundary">
-              events were evicted here{line.oldest != null ? ` — oldest held ${line.oldest}` : ''}
-            </li>
-          {:else}
-            <li>
-              <code>{line.kind}</code>
-              <span class="muted">{line.shard}#{line.seq}</span>
-            </li>
-          {/if}
-        {/each}
-      </ul>
-    {/if}
-    <p class="muted small">
-      The newest of the last {WINDOW} events — a window, not the history; Audit holds
-      the rest. A <code>no_sample</code> run shows content-free fields only, for every
-      role including admin, because the payload does not exist.
-    </p>
-  </aside>
-{/if}
-
 <style>
-  /* The shell: a header, a nav rail, the view, and the feed as a drawer.
+  /* The shell: a header, a nav rail, and the view.
    *
-   * The feed used to be a permanent 20rem column holding twelve lines, which spent a
-   * fifth of a dense screen on the smallest surface in the product and squeezed
-   * every view that needed width. It is a drawer now, opened from the indicator that
-   * is always visible — the indicator is what an operator actually needs at rest,
-   * and the lines are what they want when something moved. */
+   * The feed was a permanent 20rem column of twelve lines, then a drawer of the
+   * same twelve. Neither was the surface an operations team needs: the question
+   * "what happened, and who decided" is a filtered query over the whole grammar,
+   * which is Audit. What stays here is the indicator — connected, the cursor,
+   * `lagged` — because that is what an operator needs at rest, and it is a link to
+   * the lines rather than a drawer holding a sample of them. */
   /* The grid goes on the mount target, not on `body`: Svelte renders the whole app
      inside `#app`, so a grid on `body` lays out that one wrapper and every column
      after the first is empty while the app is crushed into the first. */
@@ -422,14 +379,22 @@
   .bad {
     color: var(--bad);
   }
+  /* A link, drawn as status. The state colour is the whole signal, so it carries no
+     underline and no accent: the accent means selection and the primary action, and
+     an indicator that competed with it would spend that meaning on chrome. */
   .feedstate {
     display: flex;
     align-items: center;
     gap: var(--s2);
+    padding: var(--s1) var(--s2);
+    border-radius: var(--radius-sm);
     font-size: var(--t-sm);
     color: var(--fg-3);
-    background: transparent;
-    border-color: transparent;
+    text-decoration: none;
+  }
+  .feedstate:hover,
+  .feedstate:focus-visible {
+    background: var(--surface-2);
   }
   .feedstate .pip {
     width: 7px;
@@ -555,58 +520,4 @@
     border-radius: var(--radius-sm);
   }
 
-  aside {
-    position: fixed;
-    inset: 52px 0 0 auto;
-    width: 22rem;
-    background: var(--surface);
-    border-left: 1px solid var(--line);
-    box-shadow: var(--shadow);
-    padding: var(--s4);
-    overflow-y: auto;
-    animation: slide 160ms var(--ease);
-  }
-  @keyframes slide {
-    from {
-      transform: translateX(8px);
-      opacity: 0;
-    }
-  }
-  aside header {
-    display: flex;
-    align-items: center;
-    gap: var(--s2);
-    margin-bottom: var(--s3);
-  }
-  aside .close {
-    margin-left: auto;
-    border-color: transparent;
-    background: transparent;
-    font-size: var(--t-md);
-    line-height: 1;
-    padding: 0 var(--s2);
-  }
-  aside ul {
-    list-style: none;
-    padding: 0;
-    margin: 0 0 var(--s4);
-  }
-  aside li {
-    padding: var(--s1) 0;
-    border-bottom: 1px solid var(--line);
-    display: flex;
-    gap: var(--s2);
-    font-size: var(--t-sm);
-  }
-  aside li .muted {
-    margin-left: auto;
-  }
-  .boundary {
-    color: var(--warn);
-    font-style: italic;
-  }
-  .small {
-    font-size: var(--t-xs);
-    line-height: 1.5;
-  }
 </style>

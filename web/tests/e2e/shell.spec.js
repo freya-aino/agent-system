@@ -29,10 +29,12 @@ const VIEWS = [
   ['#/served', 'Served surface'],
   ['#/members', 'Live members'],
   ['#/archive', 'Archive'],
+  ['#/campaigns', 'Campaigns'],
   ['#/promotions', 'Promotions'],
   ['#/allocation', 'Allocation'],
   ['#/capacity', 'Capacity'],
   ['#/experiments', 'Operations'],
+  ['#/audit', 'Audit'],
 ]
 
 /** What a node that has never issued a policy or registered a deployment serves. */
@@ -46,6 +48,10 @@ const EMPTY = {
   members: { serving: [], internal: [] },
   functions: { functions: [] },
   promotions: { pending: [], decided: [] },
+  // A node that declares no campaign, which is every node running `--dev`: the
+  // route says so with a reason rather than serving an empty campaign, and this is
+  // the generated body it says it with.
+  campaigns: fixture('campaigns_empty'),
 }
 
 /** The nav rail. Scoped, because Overview's tiles deep-link into the same views

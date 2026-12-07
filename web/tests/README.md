@@ -41,6 +41,8 @@ on purpose, and a running system produces almost none of them on demand.
 | `projection.spec.js` | Rule 4. Every panel says it is a fold of the log and when it was read; every bounded window says it is a window. |
 | `router.spec.js` | The URL is the saved query. A parameterised route reaches its own route and not a lookalike, a pasted query survives, an unmatched path says the link is bad, and back works. |
 | `overview.spec.js` | The landing view. No mutation leaves it, every tile deep-links, one `/deployments` fetch feeds three panels, and an empty read is absent with a reason rather than a zero. |
+| `campaigns.spec.js` | Every value figure with its `slices.n`, the baseline comparison absent with the reason nothing appends one, a trained policy never implied, a checkpoint that does not verify as a refusal rather than an absence, and the `unreadable` count on screen. |
+| `audit.spec.js` | The URL is the saved query; the window says it is a window and the history carries the log head; `lagged` is a boundary row that stays until acknowledged; `ignored` is named; a filter the ring cannot evaluate points at the route that can. |
 
 Fixtures in `fixtures/*.json` are **golden**: a Rust test generates them from the
 service's own types and overwrites them. Any file still carrying a `_note` is a
@@ -59,10 +61,14 @@ quietly not written. As of this writing that is: the `code`, status and `needs` 
 refused **mutation** (`Refusal.svelte` renders all three; no view passes a mutation's
 error to it yet), a retry on a retryable mutation, and the "a fold of the log, as of
 …" line on the six views still reading through `Fetch.svelte` — the only place that
-knows when a load returned, and it does not pass the moment to its slot. Archive and
-Overview read through `stores/resource.js` and `components/Panel.svelte` instead, and
-are held to that line as passing tests rather than recorded ones; the port off
-`Fetch.svelte` is what the rest are waiting on.
+knows when a load returned, and it does not pass the moment to its slot. Archive,
+Overview, Campaigns and Audit read through `stores/resource.js` and
+`components/Panel.svelte` instead, and are held to that line as passing tests rather
+than recorded ones; the port off `Fetch.svelte` is what the rest are waiting on.
+
+One recorded expectation came off that list: the live window now says it is a
+1000-event window before it has fallen behind, which is the only moment saying so is
+useful. It is a passing test in `projection.spec.js`.
 
 ## What the live tier needs, and why it is not here yet
 

@@ -65,6 +65,50 @@ export const me = () => get('/me')
 export const archive = () => get('/archive')
 
 /**
+ * The campaigns this shard's log names, and the one the writer is driving.
+ *
+ * `rebuilt` is `true`, unlike the archive's: C7's campaign events carry the method,
+ * the budget, the stop policy and each slice's value and cost, so a restarted node
+ * reports the deployment's campaigns rather than this process's. `running` is a
+ * snapshot the writer tick publishes and is absent — with a reason — where
+ * `[search.campaign]` declares none.
+ */
+export const listCampaigns = () => get('/campaigns')
+/** One campaign, by the id a `campaign_started` named it. */
+export const getCampaign = (id) => get(`/campaigns/${seg(id)}`)
+
+/**
+ * The RL policy this shard's log names, and whether this node runs under it.
+ *
+ * Two refusals, kept apart by the service and therefore by the caller: no
+ * checkpoint is `checkpoint: null` with `checkpoint_absent` saying why, and a
+ * checkpoint whose bytes do not hash to the id that named them is an **error** —
+ * which arrives here as a thrown `ApiError` and renders as a refusal, because a log
+ * naming a policy whose bytes are not that policy is a broken deployment and not a
+ * state that resolves on its own.
+ */
+export const rlPolicy = () => get('/rl')
+
+/**
+ * The log behind the window, out of C4's own indexes.
+ *
+ * The same filter grammar as `/events` — the service parses both through one
+ * function, so a saved Audit query means one thing on either route — and a
+ * different pagination: the store's opaque `cursor`, a `limit`, and an `order`.
+ * The answer carries `head`, the shard's log head, which is the evidence that this
+ * is not a window.
+ *
+ * `since` is **not** this route's cursor and comes back in `ignored`; a caller that
+ * sent one and got page one back would believe it had paged.
+ *
+ * @param {Record<string, string | number> | URLSearchParams} [params]
+ */
+export function eventsHistory(params) {
+  const search = queryString(params)
+  return get(search ? `/events/history?${search}` : '/events/history')
+}
+
+/**
  * The recent window, queried. The grammar is the service's: `kind`, `subject`,
  * `actor`, `experiment`, `seq=from..to`, `ts=from..to`, repeated
  * `data=<path>:<op>:<value>`, plus `since` and `limit`.
@@ -76,16 +120,29 @@ export const archive = () => get('/archive')
  * @param {Record<string, string | number> | URLSearchParams} [params]
  */
 export function queryEvents(params) {
+  const search = queryString(params)
+  return get(search ? `/events?${search}` : '/events')
+}
+
+/**
+ * The query string for an event query, from a record or the hash's own params.
+ *
+ * Shared by the two event routes because the grammar is shared: `data` is repeated
+ * and conjunctive, so a `URLSearchParams` is carried through key by key rather than
+ * collapsed into an object, which would keep the last predicate and drop the rest.
+ *
+ * @param {Record<string, string | number> | URLSearchParams} [params]
+ */
+function queryString(params) {
   const query = new URLSearchParams()
   if (params instanceof URLSearchParams) {
-    for (const [key, value] of params) query.append(key, value)
+    for (const [key, value] of params) if (value !== '') query.append(key, value)
   } else {
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value != null && value !== '') query.append(key, String(value))
     }
   }
-  const search = query.toString()
-  return get(search ? `/events?${search}` : '/events')
+  return query.toString()
 }
 
 // --- Mutations -----------------------------------------------------------------

@@ -4,7 +4,7 @@
 // noticing — unreliable." Each test here is a way the feed could look healthy and
 // deliver nothing, which is the failure mode that hides itself.
 import { expect, test } from '@playwright/test'
-import { mockS1, openView, sse, openFeed } from '../support/s1.js'
+import { FEED, mockS1, openView, sse, openFeed } from '../support/s1.js'
 
 const EVENT = (seq, kind) => ({
   seq,
@@ -49,7 +49,7 @@ test('a frame with no event field is received, because onmessage only fires for 
   await openView(page, 'promotions')
   await openFeed(page)
 
-  const strip = page.locator('aside')
+  const strip = page.locator(FEED)
   await expect(strip.getByText('generation_started')).toBeVisible()
   await expect(strip.getByText('proposal_recorded')).toBeVisible()
   await expect(strip.getByText('Nothing yet.')).toHaveCount(0)
@@ -66,7 +66,7 @@ test('an event: lagged frame renders a boundary, never a silent gap', async ({ p
   await openView(page, 'promotions')
   await openFeed(page)
 
-  const strip = page.locator('aside')
+  const strip = page.locator(FEED)
   // Told, not guessed: the ring moved past us, and the boundary says who can answer
   // for what came before. A list that simply resumed would read as continuous.
   await expect(strip.getByText(/Fell behind the window/)).toBeVisible()
@@ -95,10 +95,10 @@ test('a quiet system says it is live, and says the list is empty', async ({ page
   await openView(page, 'promotions')
   await openFeed(page)
 
-  const strip = page.locator('aside')
+  const strip = page.locator(FEED)
   // The indicator lives in the header now, always visible; the lines live in the
   // drawer. Both halves of "live, and nothing has happened" still have to be here.
-  await expect(page.locator('header button.feedstate.live')).toContainText('live')
+  await expect(page.locator('header .feedstate.live')).toContainText('live')
   await expect(strip.getByText('Nothing yet.')).toBeVisible()
 })
 
@@ -118,11 +118,11 @@ test('a broken feed says it is reconnecting, and says what the service answered'
   await openView(page, 'promotions')
   await openFeed(page)
 
-  const strip = page.locator('aside')
+  const strip = page.locator(FEED)
   // The distinction the indicator exists for: "nothing is happening" and "you are
   // seeing nothing" are the same list and opposite situations.
-  await expect(page.locator('header button.feedstate')).toContainText('reconnecting')
-  await expect(page.locator('header button.feedstate.live')).toHaveCount(0)
+  await expect(page.locator('header .feedstate')).toContainText('reconnecting')
+  await expect(page.locator('header .feedstate.live')).toHaveCount(0)
   await expect(strip.getByText(/the feed is not accepting readers/)).toBeVisible()
 })
 
@@ -134,7 +134,10 @@ test('the feed indicator is in the header, visible from every view', async ({ pa
   // lines themselves are what a denser view wants to collapse.
   await mockS1(page)
   await openView(page, 'capacity')
-  await expect(page.locator('header button.feedstate')).toContainText('live')
-  // And the lines are not on screen until asked for.
-  await expect(page.locator('aside')).toHaveCount(0)
+  await expect(page.locator('header .feedstate')).toContainText('live')
+  // And no view but Audit spends space on the lines. The indicator is a link to
+  // them, so the shortest path from "something moved" to the events is one click
+  // and the reader does not lose the view they were reading.
+  await expect(page.locator(FEED)).toHaveCount(0)
+  await expect(page.locator('header .feedstate')).toHaveAttribute('href', '#/audit')
 })

@@ -10,7 +10,7 @@
 // is nor when it was read, and the windows are named only in the source. Each
 // `fixme` names the one thing that is missing.
 import { expect, test } from '@playwright/test'
-import { fixture, mockS1, openView, openFeed } from '../support/s1.js'
+import { FEED, fixture, mockS1, openView, openFeed } from '../support/s1.js'
 
 // Every panel a view renders, with the heading that identifies it.
 const PANELS = [
@@ -54,20 +54,40 @@ test('the capacity series says it is a 240-sample window', async ({ page }) => {
   await expect(page.locator('main')).toContainText(/1 of the last 240 samples/)
 })
 
-test.fixme('the event strip says it is a 1000-event window', async ({ page }) => {
-  // Missing: `feed::WINDOW = 1000`. The strip says so only once it has already
-  // fallen behind, which is the one moment it is too late to be useful.
+test('the live window says it is a 1000-event window, before it falls behind', async ({
+  page,
+}) => {
+  // This was `fixme`: `feed::WINDOW = 1000`, and the strip said so only once it had
+  // already fallen behind — the one moment it is too late to be useful. Audit says
+  // it at the head of the rows, whatever state the ring is in.
   await mockS1(page)
-  await openView(page, 'promotions')
+  await openView(page, '/')
   await openFeed(page)
-  await expect(page.locator('aside')).toContainText(/1000/)
+  await expect(page.locator(FEED)).toContainText(/the last 1000 events/)
+})
+
+test('the two event sources say which they are, and the deep one carries the log head', async ({
+  page,
+}) => {
+  // Rule 4's hardest case on this surface: the same row shape is served by a
+  // bounded ring and by an index over the whole log, so the only thing that tells
+  // the reader which they are looking at is the band above the rows. The window
+  // names its bound; the history names `head`, the shard's log head, which is the
+  // evidence that it is not a window.
+  await mockS1(page)
+  await openView(page, 'audit')
+  await expect(page.locator(FEED)).toContainText(/a window, not the history|the last 1000 events/)
+  await openView(page, 'audit?source=history')
+  const head = fixture('events_history').head
+  await expect(page.locator(FEED)).toContainText(`log head ${head}`)
+  await expect(page.locator(FEED)).toContainText(/a page of the log, not a window/)
+  await expect(page.locator(FEED)).toContainText(/a fold of the log, through C4's own indexes/)
 })
 
 test.fixme('the promotion queue says the queue is a page of a store', async ({ page }) => {
   // Missing: `READ_PAGE = 1000`. The queue is presented as everything waiting.
   await mockS1(page)
   await openView(page, 'promotions')
-  await openFeed(page)
   await expect(page.locator('main')).toContainText(/a page of/)
 })
 
@@ -84,7 +104,7 @@ test('the window announces its own edge rather than ending quietly', async ({ pa
   await openView(page, 'promotions')
   await openFeed(page)
 
-  const strip = page.locator('aside')
+  const strip = page.locator(FEED)
   await expect(strip.getByText(/Fell behind the window/)).toBeVisible()
   await expect(strip.getByText(/came before is the store's to answer/)).toBeVisible()
 })
@@ -97,7 +117,6 @@ test('the promotion queue distinguishes an empty queue from a stopped search', a
   // fold with a system that has stopped folding.
   await mockS1(page, { promotions: fixture('promotions') })
   await openView(page, 'promotions')
-  await openFeed(page)
 
   await expect(page.getByText(/Nothing is waiting\. The search keeps running regardless\./)).toBeVisible()
 })
