@@ -1,4 +1,67 @@
 {
+  "accounts": [
+    {
+      "blocked_by": null,
+      "cap": {
+        "cost": 250.0,
+        "runs": 5000,
+        "tokens": 20000000,
+        "wall_ms": 86400000
+      },
+      "chain": [
+        "b-web"
+      ],
+      "committed": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "dispatchable": true,
+      "headroom": {
+        "cost": 250.0,
+        "runs": 5000,
+        "tokens": 20000000,
+        "wall_ms": 86400000
+      },
+      "id": "b-web",
+      "parent": null,
+      "reserved": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "scope": "global",
+      "settled": {
+        "cost": 0.0,
+        "runs": 0,
+        "tokens": 0,
+        "wall_ms": 0
+      },
+      "soft_cap": {
+        "cost": 200.0,
+        "runs": 4000,
+        "tokens": 16000000,
+        "wall_ms": 86400000
+      },
+      "soft_cap_crossed": false,
+      "soft_headroom": {
+        "cost": 200.0,
+        "runs": 4000,
+        "tokens": 16000000,
+        "wall_ms": 86400000
+      },
+      "state": "open",
+      "subject": null,
+      "window": {
+        "from": 1699913609000,
+        "to": 1700000009000,
+        "window_ms": 86400000
+      }
+    }
+  ],
   "alerts": [],
+  "as_of": 1700000009000,
   "entries": []
 }

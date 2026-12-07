@@ -340,9 +340,18 @@ impl Service {
             Route::ListJobs => Ok(ApiResponse::ok(json!({
                 "shards": self.shard_depths(now),
             }))),
+            // `accounts` is **added**: `entries` and `alerts` are what they were, so
+            // a caller that read them still reads them. Without the accounts the
+            // route answered nothing about a budget until a run had finished under
+            // it, and the headroom `web/SPEC.md`'s fourth act requires before a
+            // dispatch was on no response at all.
             Route::ListBudgets => Ok(ApiResponse::ok(json!({
+                "accounts": self.ledger.accounts_view(now),
                 "entries": self.ledger.entries(),
                 "alerts": self.ledger.soft_alerts(now),
+                // Every figure here is a fold of the ledger at this instant; the
+                // per-account window says what each total is a total over.
+                "as_of": now,
             }))),
             Route::SetBudget(id) => self.set_budget(id, body),
 
@@ -1532,6 +1541,131 @@ mod tests {
         assert_eq!(spent.body["search"]["spent"]["cost"], json!(5.011_05));
         assert_eq!(spent.body["search"]["ceiling"]["cost"], json!(5.0));
         assert_eq!(spent.body["search"]["generation"], json!(1_019));
+    }
+
+    /// `GET /budgets` served the ledger's settled lines and the soft-cap alerts
+    /// and nothing about any account, so a budget under which nothing had finished
+    /// said nothing at all — not the cap that had just been set, not what was
+    /// reserved against it, not what was left. That is the whole of what
+    /// `web/SPEC.md`'s fourth act requires on screen *before* a dispatch, which is
+    /// why the Budgets view could not be built against this route.
+    #[test]
+    fn budgets_publish_the_caps_and_the_headroom_a_dispatch_is_checked_against() {
+        const T: Timestamp = 1_700_000_000_000;
+        let mut service = service();
+        let set = service.handle(
+            "POST",
+            "/budgets/exp-1",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "b-1",
+                "cap": {"tokens": 1_000_000, "cost": 100.0, "wall_ms": 0, "runs": 0},
+                "soft_cap": {"tokens": 0, "cost": 80.0, "wall_ms": 0, "runs": 0},
+                "window_ms": 3_600_000u64,
+            }),
+            T,
+        );
+        assert_eq!(set.status, 200, "{:?}", set.body);
+
+        // One run finished and one job still in flight: what was spent and what is
+        // about to be are different claims, and the caps are checked against both.
+        let in_flight = crate::budget::cost_cap(4.0);
+        service
+            .ledger
+            .reserve("j-1", "exp-1", &in_flight, T + 1_000)
+            .expect("the reservation");
+        service
+            .ledger
+            .settle(
+                "j-1",
+                "run-1",
+                &agent_contracts::types::Budget {
+                    tokens: 1_000,
+                    cost: 1.5,
+                    wall_ms: 500,
+                    runs: 1,
+                },
+                T + 2_000,
+            )
+            .expect("the settlement");
+        service
+            .ledger
+            .reserve("j-2", "exp-1", &in_flight, T + 2_000)
+            .expect("the second reservation");
+
+        let body = service
+            .handle("GET", "/budgets", Some("t-ops"), &json!({}), T + 3_000)
+            .body;
+        let account = &body["accounts"][0];
+        assert_eq!(account["id"], json!("exp-1"));
+        assert_eq!(account["scope"], json!("global"));
+        assert_eq!(account["cap"]["cost"], json!(100.0));
+        assert_eq!(account["soft_cap"]["cost"], json!(80.0));
+        assert_eq!(account["settled"]["cost"], json!(1.5));
+        assert_eq!(account["reserved"]["cost"], json!(4.0));
+        assert_eq!(account["committed"]["cost"], json!(5.5));
+        // Headroom is against what is committed, reservations included — the figure
+        // before the dispatch rather than after it, which is what the act asks for.
+        assert_eq!(account["headroom"]["cost"], json!(94.5));
+        assert_eq!(account["headroom"]["tokens"], json!(999_000));
+        assert_eq!(account["soft_headroom"]["cost"], json!(74.5));
+        assert_eq!(account["soft_cap_crossed"], json!(false));
+        assert_eq!(account["state"], json!("open"));
+        assert_eq!(account["dispatchable"], json!(true));
+        assert!(
+            account["blocked_by"].is_null(),
+            "nothing refused: {account:?}"
+        );
+        assert_eq!(account["chain"], json!(["exp-1"]));
+        // A committed total is a total over a window, and says which.
+        assert_eq!(account["window"]["window_ms"], json!(3_600_000));
+        assert_eq!(account["window"]["from"], json!(T + 3_000 - 3_600_000));
+        assert_eq!(account["window"]["to"], json!(T + 3_000));
+        assert_eq!(body["as_of"], json!(T + 3_000));
+        // And what the route said before, it still says.
+        assert_eq!(body["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(body["alerts"], json!([]));
+    }
+
+    /// Rule 6, on the one response where a zero would read as the opposite of the
+    /// truth: `exceeds` treats a cap dimension of 0 as unbounded, so a headroom of
+    /// 0 published for an unbounded dimension would say "nothing left" about the
+    /// account that can spend without limit.
+    #[test]
+    fn a_budget_with_no_soft_cap_publishes_no_soft_cap_rather_than_one_of_zero() {
+        let mut service = service();
+        let set = service.handle(
+            "POST",
+            "/budgets/cost-only",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "b-1",
+                "cap": {"tokens": 0, "cost": 10.0, "wall_ms": 0, "runs": 0},
+            }),
+            1_000,
+        );
+        assert_eq!(set.status, 200, "{:?}", set.body);
+
+        let body = service
+            .handle("GET", "/budgets", Some("t-ops"), &json!({}), 2_000)
+            .body;
+        let account = &body["accounts"][0];
+        assert!(
+            account["soft_cap"].is_null() && account["soft_headroom"].is_null(),
+            "an account with no soft cap has none, not one of 0: {account:?}"
+        );
+        assert_eq!(account["headroom"]["cost"], json!(10.0));
+        for dimension in ["tokens", "wall_ms", "runs"] {
+            assert!(
+                account["headroom"][dimension].is_null(),
+                "{dimension} has no ceiling, so it has no headroom figure: {account:?}"
+            );
+        }
+        // And an all-time account has no window start, rather than one at the epoch.
+        assert!(
+            account["window"]["window_ms"].is_null() && account["window"]["from"].is_null(),
+            "{account:?}"
+        );
     }
 
     #[test]

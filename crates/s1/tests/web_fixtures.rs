@@ -19,14 +19,13 @@
 //!   population, no archive, no campaign and nothing proposing a promotion. A
 //!   proposal here would need a store, a gate run and a loop tick, which is
 //!   `promotions.rs`'s subject and not an API shape.
-//! - **`budgets` is empty**, with a budget set and three jobs queued against it.
-//!   `GET /budgets` serves `{entries, alerts}`: the ledger's *settled* lines and
-//!   the accounts over a soft cap. An account with no finished run has neither, so
-//!   the route says nothing about the cap that was just set — the headroom the
-//!   Budgets view is specified to show is not on this response at all. The fixture
-//!   records that rather than hiding it behind a mock that works. What money is
-//!   committed is visible in `jobs` as `reserved_cost`, which is the figure the
-//!   spec asks for before dispatch.
+//! - **`budgets` holds the account and no ledger line**, with a budget set and
+//!   three jobs queued against it. `entries` and `alerts` are still empty, because
+//!   nothing has finished running and nothing has crossed the soft cap; the account
+//!   carries the caps that were set, a `reserved` of zero — the jobs are queued and
+//!   the writer reserves at dispatch, not at submission — and the headroom that
+//!   follows. What is about to be spent is in `jobs` as `reserved_cost`, which is
+//!   the queue's figure and not the ledger's.
 //! - **No `policy` event in `events`.** `issue_policy` signs, stores and returns a
 //!   policy and appends nothing, so the four-eyes record the spec reads over
 //!   `/events` has no line for who issued what. The feed fixture holds what the
@@ -368,9 +367,8 @@ async fn the_web_fixtures_are_what_the_service_serves() {
     // Empty, honestly: the dev profile runs no search, so nothing proposes.
     check("promotions", &read(&mut service, "/promotions"));
     check("policy", &read(&mut service, "/policy"));
-    // Empty, honestly: this route serves settled ledger lines and soft-cap
-    // alerts, and nothing has finished running. The cap set above is on no
-    // response.
+    // The account with its caps and headroom; `entries` and `alerts` empty,
+    // honestly, because nothing has finished running and nothing is over a cap.
     check("budgets", &read(&mut service, "/budgets"));
     check("jobs", &read(&mut service, "/jobs"));
     check("experiments", &read(&mut service, "/experiments"));

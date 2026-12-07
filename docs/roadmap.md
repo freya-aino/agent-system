@@ -1166,6 +1166,28 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   a reader sees the answer is not a window.
 - **`POST /deployments/{root}/drain` can never succeed** — routed, authorized,
   tested as mutating, handler returns 503.
+- **Closed: `GET /budgets` serves the accounts, so a spend can be checked before
+  it is made.** The route served `{entries, alerts}` — the ledger's settled lines
+  and the accounts over a soft cap — and the ledger's own state reached no reader:
+  not the caps, not `committed`, not the outstanding reservations, not the
+  reconciliation that pauses a scope on a discrepancy. An account under which
+  nothing had finished was therefore invisible on the one route about money, which
+  is the whole of what `web/SPEC.md`'s fourth act requires on screen *before* the
+  click, and why the Budgets view was unbuildable as specced. It now serves
+  `accounts`: per account the id, scope, subject, parent and chain, the state, the
+  caps, `settled`, `reserved`, `committed` and the headroom under each cap.
+  `settled` and `reserved` are published apart because they are different claims —
+  one is money spent, the other money about to be — while `committed` is their sum
+  and is the figure `Ledger::reserve` actually checks a cap against. Two rules
+  decided the shape rather than taste: **absent is not zero**, so a missing soft
+  cap is `null` and a dimension whose cap is 0 (which `exceeds` reads as
+  unbounded) has `null` headroom rather than 0, which would say "nothing left"
+  about the account that can spend without limit; and **a figure travels with what
+  it is a figure of**, so every account carries the window its totals are over,
+  with an absent `from` for an all-time cap. An overrun is published as a negative
+  headroom rather than clamped, because settlement charges what a run spent and
+  `Ledger::settle` then marks the account exhausted. `entries` and `alerts` are
+  unchanged, so a caller that read them still reads them.
 - **Closed: the OpenAPI document covers exactly the routes the router serves.** The
   colon forms and the three omitted routes were already gone — the table had been
   rewritten and the test that pinned `:approve` with it — but only one direction was

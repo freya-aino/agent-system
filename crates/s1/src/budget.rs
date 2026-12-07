@@ -77,6 +77,107 @@ pub struct Reservation {
     pub ts: Timestamp,
 }
 
+/// The window a total is a total over.
+///
+/// A committed figure under a rolling cap is a figure about the last `window_ms`,
+/// and the same number under an all-time cap is a different claim. `from` is absent
+/// for an all-time account rather than 0, which would read as the epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AccountWindow {
+    pub window_ms: Option<u64>,
+    pub from: Option<Timestamp>,
+    pub to: Timestamp,
+}
+
+/// What is left under a cap, dimension by dimension.
+///
+/// **A dimension with no ceiling has no headroom figure.** `exceeds` reads a cap
+/// dimension of 0 as unbounded, so a 0 here would say "nothing left" about exactly
+/// the account that can spend without limit — the inversion that `obs::scrub`'s
+/// suppression rule exists to prevent, and `web/SPEC.md` rule 6 states.
+///
+/// Signed, because a cap can be passed: settlement charges what a run actually
+/// spent, and `Ledger::settle` marks the account `Exhausted` afterwards rather than
+/// refusing the charge. A negative figure is the overrun and is the thing an
+/// operator needs to see.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Headroom {
+    pub tokens: Option<i64>,
+    pub cost: Option<f64>,
+    pub wall_ms: Option<i64>,
+    pub runs: Option<i64>,
+}
+
+impl Headroom {
+    fn between(cap: &Budget, used: &Budget) -> Headroom {
+        Headroom {
+            tokens: remaining(cap.tokens, used.tokens),
+            cost: if cap.cost > 0.0 {
+                Some(cap.cost - used.cost)
+            } else {
+                None
+            },
+            wall_ms: remaining(cap.wall_ms, used.wall_ms),
+            runs: remaining(cap.runs, used.runs),
+        }
+    }
+}
+
+fn remaining(cap: u64, used: u64) -> Option<i64> {
+    if cap == 0 {
+        return None;
+    }
+    let signed = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    Some(signed(cap).saturating_sub(signed(used)))
+}
+
+/// One account as a reader sees it: the caps, what stands against them, and the
+/// headroom that follows.
+///
+/// `settled` and `reserved` are separate because the spec's fourth act turns on
+/// the distinction — reserved cost is what is *about* to be spent and settled is
+/// what was — while `committed` is their sum and is the figure the caps are
+/// actually checked against (`Ledger::reserve`). Publishing only the sum would
+/// make a budget held entirely by jobs in flight look like a budget already spent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountView {
+    pub id: String,
+    pub scope: BudgetScope,
+    /// What the scope is about, or absent for the global account.
+    pub subject: Option<HashId>,
+    pub parent: Option<String>,
+    /// This account out to the global one, innermost first: the position in the
+    /// nest that decides which caps a dispatch here is subject to.
+    pub chain: Vec<String>,
+    pub state: AccountState,
+    /// Whether a dispatch in this scope would be let through at all — a property
+    /// of the whole chain, not of this account.
+    pub dispatchable: bool,
+    /// The account in `chain` that is not open. Absent when every one of them is:
+    /// a refusal names which ceiling refused.
+    pub blocked_by: Option<String>,
+    pub cap: Budget,
+    /// Absent means there is no soft cap. It does not mean a soft cap of 0.
+    pub soft_cap: Option<Budget>,
+    pub settled: Budget,
+    pub reserved: Budget,
+    pub committed: Budget,
+    pub headroom: Headroom,
+    /// Absent when there is no soft cap, for the same reason `soft_cap` is.
+    pub soft_headroom: Option<Headroom>,
+    pub soft_cap_crossed: bool,
+    pub window: AccountWindow,
+}
+
+fn zero() -> Budget {
+    Budget {
+        tokens: 0,
+        cost: 0.0,
+        wall_ms: 0,
+        runs: 0,
+    }
+}
+
 fn add(a: &Budget, b: &Budget) -> Budget {
     Budget {
         tokens: a.tokens.saturating_add(b.tokens),
@@ -156,31 +257,102 @@ impl Ledger {
         chain
     }
 
-    /// Spend committed to an account: its settled entries plus the reservations
-    /// still outstanding against it.
-    pub fn committed(&self, id: &str, now: Timestamp) -> Budget {
-        let window_start = self
-            .accounts
-            .get(id)
-            .and_then(|a| a.window_ms)
-            .map(|w| now - w as i64);
-        let mut total = Budget {
-            tokens: 0,
-            cost: 0.0,
-            wall_ms: 0,
-            runs: 0,
-        };
+    /// The window an account's totals are taken over: `window_ms` before `now`, or
+    /// all time.
+    pub fn window(&self, id: &str, now: Timestamp) -> AccountWindow {
+        AccountWindow {
+            window_ms: self.accounts.get(id).and_then(|a| a.window_ms),
+            from: self
+                .accounts
+                .get(id)
+                .and_then(|a| a.window_ms)
+                .map(|w| now - w as i64),
+            to: now,
+        }
+    }
+
+    /// What settled against an account inside its window: finished runs only.
+    pub fn settled_total(&self, id: &str, now: Timestamp) -> Budget {
+        let window_start = self.window(id, now).from;
+        let mut total = zero();
         for entry in &self.entries {
             if entry.budget_id == id && window_start.is_none_or(|start| entry.ts >= start) {
                 total = add(&total, &entry.spent);
             }
         }
+        total
+    }
+
+    /// What is held against an account by reservations still in flight.
+    ///
+    /// Not windowed: a reservation is outstanding now or it is not, and a rolling
+    /// window moving past the moment one was taken would release budget the job it
+    /// belongs to is still entitled to spend.
+    pub fn reserved_total(&self, id: &str) -> Budget {
+        let mut total = zero();
         for reservation in self.reservations.values() {
             if reservation.accounts.iter().any(|a| a == id) {
                 total = add(&total, &reservation.amount);
             }
         }
         total
+    }
+
+    /// Spend committed to an account: its settled entries plus the reservations
+    /// still outstanding against it. This is the figure every cap is checked
+    /// against, which is why reserving before dispatch is what makes a cap hold.
+    pub fn committed(&self, id: &str, now: Timestamp) -> Budget {
+        add(&self.settled_total(id, now), &self.reserved_total(id))
+    }
+
+    /// Every account, with its caps, its totals and the headroom that follows.
+    ///
+    /// The ledger held all of this and `GET /budgets` published none of it: the
+    /// route served the settled lines and the soft-cap alerts, so an account with
+    /// no finished run said nothing at all and the headroom `web/SPEC.md`'s fourth
+    /// act requires on screen *before* a dispatch was on no response. Ordered by
+    /// id, because `accounts` is a `BTreeMap` and a reader paging a list wants the
+    /// order not to move.
+    pub fn accounts_view(&self, now: Timestamp) -> Vec<AccountView> {
+        self.accounts
+            .values()
+            .map(|account| {
+                let settled = self.settled_total(&account.id, now);
+                let reserved = self.reserved_total(&account.id);
+                let committed = add(&settled, &reserved);
+                AccountView {
+                    id: account.id.clone(),
+                    scope: account.scope,
+                    subject: account.subject.clone(),
+                    parent: account.parent.clone(),
+                    chain: self
+                        .chain(&account.id)
+                        .iter()
+                        .map(|a| a.id.clone())
+                        .collect(),
+                    state: account.state,
+                    dispatchable: self.dispatchable(&account.id),
+                    blocked_by: self
+                        .chain(&account.id)
+                        .iter()
+                        .find(|a| a.state != AccountState::Open)
+                        .map(|a| a.id.clone()),
+                    cap: account.cap,
+                    soft_cap: account.soft_cap,
+                    headroom: Headroom::between(&account.cap, &committed),
+                    soft_headroom: account
+                        .soft_cap
+                        .map(|soft| Headroom::between(&soft, &committed)),
+                    soft_cap_crossed: account
+                        .soft_cap
+                        .is_some_and(|soft| exceeds(&committed, &soft)),
+                    settled,
+                    reserved,
+                    committed,
+                    window: self.window(&account.id, now),
+                }
+            })
+            .collect()
     }
 
     /// Reserve against an account and every account enclosing it.
@@ -595,6 +767,117 @@ mod tests {
                 scope: BudgetScope::Experiment
             }
         );
+    }
+
+    #[test]
+    fn the_view_keeps_what_was_spent_apart_from_what_is_about_to_be() {
+        let mut ledger = nested();
+        ledger
+            .reserve("j-1", "lin-1", &cost_cap(1.0), 1_000)
+            .unwrap();
+        ledger.settle("j-1", "run-1", &spend(0.4), 2_000).unwrap();
+        ledger
+            .reserve("j-2", "lin-1", &cost_cap(0.5), 2_100)
+            .unwrap();
+
+        let view = ledger.accounts_view(2_100);
+        let lineage = view.iter().find(|a| a.id == "lin-1").unwrap();
+        assert!((lineage.settled.cost - 0.4).abs() < 1e-9);
+        assert!((lineage.reserved.cost - 0.5).abs() < 1e-9);
+        assert!(
+            (lineage.committed.cost - 0.9).abs() < 1e-9,
+            "the sum is what the cap is checked against"
+        );
+        // The chain is the position in the nest, which is what decides whose caps a
+        // dispatch here is also subject to.
+        assert_eq!(lineage.chain, vec!["lin-1", "exp-1", "global"]);
+        // And the reservation stands against every enclosing account.
+        let global = view.iter().find(|a| a.id == "global").unwrap();
+        assert!((global.reserved.cost - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_dimension_with_no_ceiling_has_no_headroom_rather_than_a_headroom_of_zero() {
+        let mut ledger = nested();
+        ledger
+            .reserve("j-1", "exp-1", &cost_cap(1.0), 1_000)
+            .unwrap();
+        let view = ledger.accounts_view(1_000);
+        let experiment = view.iter().find(|a| a.id == "exp-1").unwrap();
+        assert_eq!(experiment.headroom.cost, Some(9.0));
+        assert_eq!(
+            (
+                experiment.headroom.tokens,
+                experiment.headroom.wall_ms,
+                experiment.headroom.runs
+            ),
+            (None, None, None),
+            "`exceeds` reads a cap of 0 as unbounded, so a 0 here would invert it"
+        );
+        assert_eq!(
+            (experiment.soft_cap, experiment.soft_headroom),
+            (None, None),
+            "an account with no soft cap has none"
+        );
+        // The global account has both, and both are figures.
+        let global = view.iter().find(|a| a.id == "global").unwrap();
+        assert_eq!(global.soft_headroom.map(|h| h.cost), Some(Some(79.0)));
+        assert!(!global.soft_cap_crossed);
+    }
+
+    #[test]
+    fn an_overrun_is_published_as_the_overrun_and_names_what_stopped() {
+        let mut ledger = nested();
+        ledger
+            .reserve("j-1", "lin-1", &cost_cap(2.0), 1_000)
+            .unwrap();
+        // Settlement charges what the run actually spent, which is how a cap is
+        // passed at all (`a_hard_cap_reached_by_settlement_stops_new_dispatch…`).
+        ledger.settle("j-1", "run-1", &spend(2.5), 2_000).unwrap();
+
+        let view = ledger.accounts_view(2_000);
+        let lineage = view.iter().find(|a| a.id == "lin-1").unwrap();
+        assert_eq!(lineage.headroom.cost, Some(-0.5), "clamping would hide it");
+        assert_eq!(lineage.state, AccountState::Exhausted);
+        assert!(!lineage.dispatchable);
+        assert_eq!(lineage.blocked_by.as_deref(), Some("lin-1"));
+        // The enclosing accounts still carry the charge and are still open: only the
+        // scope that hit its cap stops, and the view says which one did.
+        let experiment = view.iter().find(|a| a.id == "exp-1").unwrap();
+        assert!(experiment.dispatchable && experiment.blocked_by.is_none());
+        assert!((experiment.settled.cost - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_total_under_a_rolling_cap_says_which_window_it_is_over() {
+        let mut ledger = Ledger::new();
+        ledger
+            .open(BudgetAccount {
+                id: "hourly".into(),
+                scope: BudgetScope::Global,
+                subject: None,
+                cap: cost_cap(1.0),
+                soft_cap: None,
+                parent: None,
+                state: AccountState::Open,
+                window_ms: Some(3_600_000),
+            })
+            .unwrap();
+        ledger.reserve("j-1", "hourly", &cost_cap(0.9), 0).unwrap();
+        ledger.settle("j-1", "run-1", &spend(0.9), 0).unwrap();
+
+        let inside = ledger.accounts_view(1_000).remove(0);
+        assert_eq!(inside.window.window_ms, Some(3_600_000));
+        assert_eq!(inside.window.from, Some(1_000 - 3_600_000));
+        assert_eq!(inside.window.to, 1_000);
+        assert!((inside.settled.cost - 0.9).abs() < 1e-9);
+
+        // An hour later the same cap has the same headroom back, and the window is
+        // what says why: the figure moved and nothing was refunded.
+        let after = ledger.accounts_view(7_200_000).remove(0);
+        assert_eq!(after.settled.cost, 0.0);
+        assert_eq!(after.headroom.cost, Some(1.0));
+        assert_eq!(after.window.from, Some(7_200_000 - 3_600_000));
     }
 
     #[test]
