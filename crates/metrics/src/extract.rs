@@ -63,6 +63,17 @@ impl Unscorable {
     }
 }
 
+/// [`Unscorable::counts_against_candidate`] for a reason read back off a record.
+///
+/// `FitnessRecord.unscored.reason` keeps the *strings* [`Unscorable::reason`]
+/// produced, not the variants, so a consumer deciding whether a run was the
+/// candidate's doing has only the key. The inverse lives here, beside the mapping it
+/// inverts, rather than as a string match in each crate that needs it — C6's funnel
+/// chooses between `run_error` and `infra_error` on exactly this question.
+pub fn reason_counts_against_candidate(reason: &str) -> bool {
+    !matches!(reason, "infra_error" | "preempted")
+}
+
 /// What a metric is allowed to look at besides the Trace.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Scope<'a> {
@@ -268,6 +279,32 @@ fn unit_field(field: &str, unit: &Unit) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::def::tests::{fixture_trace, size_metric, trace_metric};
+
+    /// The key is all a record keeps, so the two must agree over every variant.
+    #[test]
+    fn reading_a_reason_back_off_a_record_gives_the_same_answer_as_the_variant() {
+        let every = [
+            Unscorable::NoVerdict,
+            Unscorable::NoSample,
+            Unscorable::JudgeUnparsed,
+            Unscorable::Infra(FailureKind::LimitExhausted),
+            Unscorable::Infra(FailureKind::GuardError),
+            Unscorable::Infra(FailureKind::SchemaViolation),
+            Unscorable::Infra(FailureKind::ConnectorError),
+            Unscorable::Infra(FailureKind::ProviderError),
+            Unscorable::Infra(FailureKind::InfraError),
+            Unscorable::Infra(FailureKind::Killed),
+            Unscorable::Infra(FailureKind::Preempted),
+        ];
+        for reason in every {
+            assert_eq!(
+                reason_counts_against_candidate(reason.reason()),
+                reason.counts_against_candidate(),
+                "{reason:?} reads back as {}",
+                reason.reason()
+            );
+        }
+    }
 
     #[test]
     fn an_unknown_field_is_an_error_not_a_zero() {

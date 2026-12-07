@@ -61,6 +61,7 @@ pub use compare::{AlphaBudget, Stage, compare, compare_with_margin};
 pub use constraints::constraints;
 pub use error::MetricsError;
 pub use evaluate::{Evaluated, Sample, evaluate_from_traces, point};
+pub use extract::reason_counts_against_candidate;
 pub use monitor::monitor;
 pub use pareto::pareto;
 pub use rightsize::{BaselineKind, RightSizePolicy, right_size};

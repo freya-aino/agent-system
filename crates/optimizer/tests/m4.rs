@@ -290,3 +290,119 @@ fn a_budget_slice_stops_the_generation_without_forcing_a_decision() {
     );
     assert!(l.state.spent().runs > 0, "what was spent is recorded");
 }
+
+/// Every run infra-failed: the record exists, it cost money, and it carries no
+/// sample for any metric the suite names.
+///
+/// This is the shape `metrics::evaluate_from_traces` produces when every Trace
+/// carries `FailureKind::InfraError` — an `na` verdict per metric and an **empty**
+/// sample vector that is still a present vector — so the decorator forges the shape
+/// rather than the numbers, at the one seam the funnel is defined against.
+struct EveryRunInfraFailed<'a>(&'a mut dyn agent_optimizer::evaluate::Evaluator);
+
+impl agent_optimizer::evaluate::Evaluator for EveryRunInfraFailed<'_> {
+    fn evaluate(
+        &mut self,
+        unit: &agent_contracts::unit::Unit,
+        resolver: &dyn agent_library::registry::Resolver,
+        suite: &agent_contracts::metric::MetricSuite,
+        seeds: &[i64],
+        variant: &agent_contracts::types::VariantRef,
+    ) -> Result<Evaluated, agent_optimizer::OptimizerError> {
+        let mut e = self.0.evaluate(unit, resolver, suite, seeds, variant)?;
+        let n = (suite.metrics.len() * seeds.len()) as u64;
+        e.record.metrics.clear();
+        for metric in &suite.metrics {
+            e.record
+                .verdicts
+                .insert(metric.clone(), agent_contracts::types::Verdict::Na);
+            e.samples.insert(metric.clone(), vec![]);
+        }
+        e.record.unscored = agent_contracts::types::Unscored {
+            n,
+            reason: BTreeMap::from([("infra_error".to_owned(), n)]),
+        };
+        Ok(e)
+    }
+
+    fn evaluate_node(
+        &mut self,
+        node: &HashId,
+        resolver: &dyn agent_library::registry::Resolver,
+        suite: &agent_contracts::metric::MetricSuite,
+        seeds: &[i64],
+    ) -> Result<Option<agent_optimizer::evaluate::NodeEvaluation>, agent_optimizer::OptimizerError>
+    {
+        self.0.evaluate_node(node, resolver, suite, seeds)
+    }
+
+    fn spent(&self) -> Budget {
+        self.0.spent()
+    }
+}
+
+#[test]
+fn a_candidate_that_measured_nothing_does_not_come_back_evaluated() {
+    let mut l = build_loop();
+    let unit = agent_library::registry::Resolver::unit(&l.registry, &l.seeds[0])
+        .expect("a seed")
+        .clone();
+    let variant = l.variant();
+    let evaluation = l.harness.evaluation.clone();
+    let price_table = agent_testkit::price_table();
+    let seeds = [1_i64, 2, 3];
+    let mut cache = agent_optimizer::evaluate::EvalCache::new();
+    let mut evaluator = EveryRunInfraFailed(&mut l.harness);
+
+    let result = agent_optimizer::funnel::run(
+        &unit,
+        &[],
+        "mutate_prompt",
+        &[],
+        &l.suites.full,
+        &l.suites.cheap,
+        &seeds,
+        &variant,
+        &evaluation,
+        &agent_optimizer::funnel::Thresholds::default(),
+        &l.registry,
+        &mut evaluator,
+        &mut cache,
+        &mut l.recorder,
+        Some(&price_table),
+    )
+    .expect("the funnel ran");
+
+    let outcome = match result {
+        agent_optimizer::funnel::FunnelResult::Failed(outcome) => outcome,
+        agent_optimizer::funnel::FunnelResult::Evaluated(e) => panic!(
+            "a record with no sample for any of the suite's metrics was reported as an \
+             evaluation: {:?}",
+            e.record.verdicts
+        ),
+    };
+    assert_eq!(
+        outcome.kind,
+        OutcomeKind::InfraError,
+        "the environment failed, not the candidate"
+    );
+    assert!(
+        !outcome.kind.counts_against_fitness(),
+        "so the record must not be read as a result about the candidate"
+    );
+    // The reason the budget bought nothing travels with the outcome.
+    let record = outcome.result.expect("the record it was decided on");
+    assert_eq!(record.unscored.reason["infra_error"], record.unscored.n);
+    assert!(record.metrics.is_empty());
+
+    // And the stage says it failed, with the bar it fell below.
+    let stage = l
+        .recorder
+        .of_kind("funnel_stage")
+        .into_iter()
+        .find(|a| a.data["stage"] == "agent")
+        .expect("the agent stage was recorded");
+    assert_eq!(stage.data["verdict"], "fail");
+    assert_eq!(stage.data["threshold"].as_f64(), Some(1.0));
+    assert_eq!(stage.data["observed"].as_f64(), Some(0.0), "no sample");
+}
