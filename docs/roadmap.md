@@ -1015,6 +1015,55 @@ collapses is therefore exactly the lines that were identical. Nothing is dropped
 line carries the count and then every candidate in the group, because a candidate an
 operator cannot name is one they cannot look up.
 
+### Incorporating a candidate, as of this work
+
+**Closed: the first of `web/SPEC.md`'s four acts has a page, and the evidence the
+act requires is on it before the click.** `GET /promotions/{id}` was served and
+`getPromotion` was written and no view called either, so approve and reject were
+clicked **from the queue** — a row holding three gate counts and a "blocked by"
+line. Everything the spec names as a precondition for that click lives on the detail
+route and not on the list: one row per gate the change class requires including the
+ones nothing has run, each statistic with its `n`, live and inbound evidence kept
+apart, and who proposed it. `views/PromotionDetail.svelte` reads it; the queue is
+triage now and mutates nothing.
+
+`Service::promotion` served `four_eyes` **without the record it is compared
+against**. `approval::check` refuses an approval whose actor appears in the
+proposal's `Provenance`, so an approver could read "four eyes: on", click, and learn
+from the refusal that they were the proposer. The route now serves `provenance`,
+`baseline`, `exposure`, `created`, `functions` and `build_requested` alongside it.
+The comparison stays the service's: the page annotates from `/me` and the provenance,
+and both controls are sent whatever role the session holds — rule 3 forbids guessing
+a permission, and the refusal names what it would need.
+
+**Rule 7 was false for every hash in the application.** `/lineages/{root}` and
+`/units/{hash}` were served, `getLineage` and `getUnit` were written, and nothing
+called either, so a candidate on the queue, an archive cell's elite and a gate's
+evidence all ended at a ten-character prefix. `views/Lineage.svelte` and
+`views/Unit.svelte` close that, and three of `Unrouted.svelte`'s cases go away with
+them.
+
+Two decisions rather than discoveries, both for the operator reading these pages:
+
+- **The downward read stays at depth 1.** `lineage_of` passes
+  `store.children(zone, &id, 1)`. A deeper tree means widening that argument or
+  walking it in the client, and both are unbounded — the subtree of an early seed is
+  most of the population, the route has no page size, and a client-side walk is one
+  authenticated request per node from a surface someone leaves open at a desk. So the
+  bound is kept, it is stated as a bound, and every child links to its own lineage.
+  A paged descendants route would settle it; a larger number would not.
+- **A primitive's `body` is not rendered.** It is the declaration the hash covers
+  rather than run data, so rule 2 does not reach it — and a free-form object dumped
+  into an operations surface is the payload view by shape. The page says so and links
+  the `body_schema`. A reader for one primitive kind would settle it.
+
+**Still open:** there is no golden fixture for `/lineages/{root}` or
+`/units/{hash}`. Both are served by the HTTP layer out of C4 rather than by
+`Service::handle`, which is the entry `crates/s1/tests/web_fixtures.rs` drives, so a
+golden body needs the binary up against a store holding objects and genealogy edges
+— the same thing blocking the `@live` tier. `web/tests/support/s1.js` composes those
+two from the Rust types, in one place, and says that it does.
+
 ### The promotion loop, as of this work
 
 **Closed: a candidate is proposed, gated, served and decided.** Every piece of this
