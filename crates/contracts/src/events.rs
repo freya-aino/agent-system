@@ -271,6 +271,36 @@ pub type BaselineResult = BaselineRun;
 /// `surrogate_used`: the whole `SurrogateUse`.
 pub type SurrogateUsed = SurrogateUse;
 
+/// `rl_policy_checkpoint`: which trained RL policy a campaign's slices are running
+/// under, named by the hash of the `Checkpoint` object that holds the weights.
+///
+/// The event is the decision and the object is the table: the weights grow with the
+/// states the policy has visited, so inlining them would make the log carry every
+/// intermediate copy of one table, and would make "the current policy" something a
+/// reader reconstructs by replaying arithmetic rather than a hash it can fetch and
+/// verify (`crates/s1/src/rl.rs`). These fields are the summary a feed reads to
+/// answer whether the policy has earned the right to replace the bandit; the policy
+/// itself is fetched by the subject.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RlPolicyCheckpoint {
+    /// The campaign the slices belong to, and the kind's indexed field. The campaign
+    /// id is not an object in the store, which is why it travels in `data` rather
+    /// than in `evidence`.
+    pub campaign: HashId,
+    pub operator_version: String,
+    /// The arms the policy chooses between, by operator name.
+    pub arms: Vec<String>,
+    /// How many states the policy holds weights for.
+    pub states: u64,
+    pub slices: u64,
+    pub slices_advancing: u64,
+    pub campaigns: u64,
+    pub campaigns_won: u64,
+    /// Whether the policy has cleared C7's adoption rule, which is the only thing
+    /// that lets a campaign run `rl` instead of the bandit.
+    pub adopted: bool,
+}
+
 /// `sentinel_result`: a stable Unit re-run as a drift canary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SentinelResult {
@@ -644,6 +674,7 @@ mod tests {
             "campaign_stopped",
             "baseline_result",
             "surrogate_used",
+            "rl_policy_checkpoint",
             "sentinel_result",
             "gate_result",
             "approved",

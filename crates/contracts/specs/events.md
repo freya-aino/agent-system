@@ -35,6 +35,24 @@ campaign_stopped { campaign[ix]: HashId, reason: "plateau"|"budget"|"manual"|"di
                    value: number?, confirmed_by_real_eval: bool }
 baseline_result  { BaselineRun }                                 // campaign.md
 surrogate_used   { SurrogateUse }                                // campaign.md
+rl_policy_checkpoint { campaign[ix]: HashId, operator_version: string, arms: [string],
+                   states: int, slices: int, slices_advancing: int, campaigns: int,
+                   campaigns_won: int, adopted: bool }
+                   // Which trained RL policy is current. The subject is the
+                   // `Checkpoint` object's hash and the weights are in the store, so
+                   // the log carries the decision and never a copy of the table
+                   // (`crates/s1/src/rl.rs`); the numbers here are a summary for a
+                   // feed reader and not the policy.
+                   // Indexed on `campaign`, not on the subject. `policy_issued` and
+                   // `archive_recorded` index a field that restates their own
+                   // subject, which buys a second path to a value
+                   // `EventFilter.subject` already reaches. The checkpoint hash is
+                   // this kind's subject, so the only question an index adds is
+                   // "which policies did this campaign checkpoint" - and `campaign`
+                   // is the field `campaign_started` and `campaign_stopped` already
+                   // index, so one predicate spans a campaign's whole life. That
+                   // follows `kill_switch`, which indexes the scope it acted in
+                   // rather than the subject it was filed under.
 sentinel_result  { sentinel[ix]: HashId, unit: HashId, evaluation: HashId, shift: number,
                    verdict: "stable"|"shifted" }
 dataset_built    { dataset[ix]: HashId, kind, group: string, n_items: int, epsilon: number,
