@@ -105,6 +105,23 @@ that omits the section gets a search that looks busy and measures nothing.
 are **folded from the log**, not read from config and not carried in memory
 (`crates/s1/tests/search_tick.rs`).
 
+**A second silent failure mode, and it is the one that cost a session.**
+`[search].budget_cost` is the cost ceiling for the **whole population**, and the
+spend is folded back out of the log at start-up so a restart does not hand the
+population its budget again. Once the two meet, `agent_optimizer::step` breaks out
+of every offspring slot on `PopulationState::exhausted`: the generation varies
+nothing, evaluates nothing, commits nothing and places nothing in the archive — for
+ever. Until this was fixed the writer ran that empty generation anyway and appended
+a `generation` event with three zeroes in it every tick, so a finished search was
+indistinguishable from a dead one: the feed read `live`, the counter climbed, and
+`GET /archive` served `occupied: 0`. On the compose stack it was reached at
+generation 1013 with `cost: 5.011` against a configured `5.0`, and the only visible
+symptom was an empty archive after a restart — which looked like the replay gap
+below and was not. The writer now stops starting generations, says so once on
+stderr, and publishes the figure as `search` on `GET /healthz`; the shell renders
+it. The compose ceiling was `5` and is `500`, because the fake provider prices a run
+at a fraction of a cent and five dollars is about a thousand generations.
+
 ### `[search]`'s two mandatory hashes, and what the set ships for them
 
 `config_ref` and `gate_policy` are mandatory and the seed set used to ship neither,

@@ -19,7 +19,7 @@
 //    shape a first run has and the shape the golden fixtures do not carry. Half of
 //    this file runs against the empty set for that reason.
 import { expect, test } from '@playwright/test'
-import { mockS1, TOKENS } from '../support/s1.js'
+import { fixture, mockS1, TOKENS } from '../support/s1.js'
 
 /** The nav, in the order the rail lists it. */
 const VIEWS = [
@@ -99,4 +99,55 @@ test('a node with no deployment says so rather than drawing an empty table', asy
   // Absent, not zero: no share row claims a deployment that is not there.
   await expect(page.locator('main table')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+// A finished search, and a running one.
+//
+// A population that has spent `[search].budget_cost` stops varying: every later
+// generation evaluates nothing and the archive takes no new cell. For a whole
+// session that was indistinguishable from a broken loop — the feed read `live`,
+// the generation counter climbed, and Archive was empty with nothing anywhere
+// saying why. The shell now says it, and these pin both halves: it appears with
+// its two figures when the ceiling is met, and it is silent when it is not.
+const EXHAUSTED = {
+  ceiling: { cost: 5.0, runs: 0, tokens: 0, wall_ms: 0 },
+  exhausted: true,
+  generation: 1019,
+  members: 394,
+  spent: { cost: 5.01105, runs: 35160, tokens: 1548300, wall_ms: 21709 },
+}
+
+test('a search that has spent its ceiling says so, with both figures', async ({ page }) => {
+  const errors = watch(page)
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    healthz: { ...fixture('healthz'), search: EXHAUSTED },
+  })
+  await page.goto('/#archive')
+  const said = page.getByText('The search has spent its budget')
+  await expect(said).toBeVisible()
+  // Rule 1: the verdict never travels without the figures it rests on. Both the
+  // spend and the ceiling, or a reader cannot tell a ceiling that was met by a
+  // hair from one that was configured at nothing.
+  await expect(page.locator('.finished')).toContainText('$5.0111')
+  await expect(page.locator('.finished')).toContainText('$5.0000')
+  await expect(page.locator('.finished')).toContainText('1019')
+  expect(errors).toEqual([])
+})
+
+test('a search still inside its budget says nothing about it', async ({ page }) => {
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    healthz: { ...fixture('healthz'), search: { ...EXHAUSTED, exhausted: false } },
+  })
+  await page.goto('/#archive')
+  await page.waitForSelector('main')
+  await expect(page.locator('.finished')).toHaveCount(0)
+})
+
+test('a node with no search is silent rather than reporting a spent nothing', async ({ page }) => {
+  await mockS1(page, { token: TOKENS.viewer, healthz: { ...fixture('healthz'), search: null } })
+  await page.goto('/#archive')
+  await page.waitForSelector('main')
+  await expect(page.locator('.finished')).toHaveCount(0)
 })

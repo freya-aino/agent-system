@@ -882,6 +882,46 @@ async fn search_turn<B: agent_s1::shards::LeaseBackend>(
     fence: &agent_contracts::types::Fence,
     now: i64,
 ) -> bool {
+    // The budget position first, because it decides whether there is a generation
+    // to run at all — and because it is the one fact that makes a finished search
+    // readable as finished.
+    //
+    // A population whose cost ceiling is reached cannot vary anything:
+    // `agent_optimizer::step` breaks out of every offspring slot on
+    // `PopulationState::exhausted`, so the generation evaluates nothing, commits
+    // nothing and places nothing. Running it anyway appended a `generation` event
+    // with three zeroes in it every tick, for ever — a log that grows without
+    // carrying information, and a counter that climbs while nothing happens. That
+    // is what made an exhausted search look like a broken one.
+    //
+    // So the turn stops here, says so once, and publishes the figure. The archive
+    // snapshot is still published: the view holds whatever this writer filled, and
+    // a `503` here would turn a finished search into a route that refuses.
+    let status = loops.search_status();
+    let first_time = status.exhausted
+        && !service
+            .search_status
+            .as_ref()
+            .is_some_and(|previous| previous.exhausted);
+    let exhausted = status.exhausted;
+    service.search_status = Some(status);
+    if exhausted {
+        if first_time {
+            eprintln!(
+                "s1: the population has spent its cost ceiling ({:.4} of {:.4} \
+                 configured) at generation {}. No further generation will vary \
+                 anything and the archive will take no new cell; raise \
+                 `[search].budget_cost` to continue the search. This is the \
+                 configured end of it, not a fault.",
+                status.spent.cost, status.ceiling.cost, status.generation,
+            );
+        }
+        if let Some(snapshot) = loops.archive_snapshot(now) {
+            service.search_snapshot = Some(snapshot);
+        }
+        return false;
+    }
+
     let which = if loops.has_campaign() {
         WriterLoop::MetaOptimizerUpdate
     } else {

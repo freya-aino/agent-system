@@ -16,7 +16,7 @@
   import Capacity from './views/Capacity.svelte'
   import Operations from './views/Operations.svelte'
   import Refusal from './lib/components/Refusal.svelte'
-  import { announceSession, health, setToken, token } from './lib/api.js'
+  import { announceSession, health, money, setToken, token } from './lib/api.js'
   import { acknowledgeLag, feed, isBoundary, start, stopFeed, WINDOW } from './lib/stores/feed.js'
 
   const views = [
@@ -164,6 +164,28 @@
         <button on:click={() => use(value)}>{role}</button>
       {/each}
     </span>
+  </p>
+{/if}
+
+<!-- A finished search, said once and in the shell.
+     A population that has spent the cost ceiling its config set stops varying:
+     every later generation evaluates nothing, and the archive takes no new cell.
+     Without this line that state is indistinguishable from a broken loop — the
+     feed reads `live`, the generation counter climbs, and Archive is empty. It is
+     shell chrome rather than Archive's own banner because it is true of the node,
+     and it is what explains Campaigns and Promotions standing still too. -->
+{#if status && status.search && status.search.exhausted}
+  <p class="finished">
+    <strong>The search has spent its budget.</strong>
+    This population has spent
+    <code>{money(status.search.spent.cost)}</code> of the
+    <code>{money(status.search.ceiling.cost)}</code> its config allows, at
+    generation {status.search.generation} over {status.search.members} member{status
+      .search.members === 1
+      ? ''
+      : 's'}. No further generation varies anything and the archive takes no new
+    cell. Raise <code>[search].budget_cost</code> to continue it. This is the
+    configured end of the search, not a fault.
   </p>
 {/if}
 
@@ -428,6 +450,21 @@
   }
   .tokens button {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Not `.banner`: a kill switch is a fault and this is a finished job. Drawing
+     it in the refusal colour would make a configured end of the search read as
+     something to page someone about. */
+  .finished {
+    margin: 0;
+    padding: var(--s3) var(--s4);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--fg-2);
+  }
+  .finished strong {
+    color: var(--fg);
+    font-weight: 600;
   }
 
   .banner {

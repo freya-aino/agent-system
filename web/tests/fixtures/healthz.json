@@ -7,5 +7,6 @@
   "node": "s1-dev",
   "ok": true,
   "profile": "dev",
-  "scrub_violations": {}
+  "scrub_violations": {},
+  "search": null
 }

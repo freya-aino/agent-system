@@ -501,6 +501,40 @@ impl Loops {
         }
     }
 
+    /// What this population has spent against the ceiling its config set, and
+    /// whether that ceiling is reached.
+    ///
+    /// **A search that has spent its ceiling is finished, not broken, and the
+    /// difference has to be legible.** `SearchConfig::budget_cost` is the cost
+    /// ceiling for the *whole population*, and `spent` is folded back out of the
+    /// log at start-up so a restart does not hand the population its budget
+    /// again. Once the two meet, `agent_optimizer::step` stops varying — every
+    /// slot breaks on `PopulationState::exhausted` — so each tick appends a
+    /// `generation` event with `evaluated: 0`, `committed: 0` and no cost, and
+    /// nothing is ever placed in the archive again.
+    ///
+    /// That state was indistinguishable from a dead loop. The feed read `live`,
+    /// generations climbed, `GET /archive` served `occupied: 0`, and no line
+    /// anywhere said why: the ceiling was reached at generation ~1013 with
+    /// `cost: 5.011` against a configured `5.0`, and the only visible symptom was
+    /// an empty archive after a restart. So the figure that decides it is
+    /// published rather than inferred.
+    pub fn search_status(&self) -> SearchStatus {
+        SearchStatus {
+            generation: self.state.generation,
+            members: self.state.members().len() as u64,
+            spent: self.state.spent(),
+            ceiling: self.settings.budget,
+            exhausted: self.exhausted(),
+        }
+    }
+
+    /// Whether the population has spent the ceiling its config set, which is the
+    /// one condition under which no further generation can do anything.
+    pub fn exhausted(&self) -> bool {
+        self.state.exhausted(&self.settings.budget)
+    }
+
     /// Whether this population has an archive to commit to.
     pub fn has_archive(&self) -> bool {
         self.archive.is_some()
@@ -703,6 +737,27 @@ fn members_of(state: &PopulationState) -> Vec<HashId> {
 /// `/lineages/{root}` reported before this was wired.
 pub fn links_of(recorder: &Recorder) -> Vec<agent_optimizer::journal::Link> {
     recorder.links().to_vec()
+}
+
+/// A population's budget position: what it has spent, what it may spend, and
+/// whether it may still run.
+///
+/// Served on `/healthz` as `search`, and absent on a node with no search rather
+/// than reported as a population that has spent nothing — there is no population
+/// to have a ceiling, and zeroes would be a measurement.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct SearchStatus {
+    pub generation: u64,
+    pub members: u64,
+    /// What the log says this population has already spent, folded at start-up.
+    pub spent: Budget,
+    /// The ceiling its config set. A zero field is **not a ceiling of nothing**:
+    /// `PopulationState::exhausted` ignores a dimension whose budget is zero, so
+    /// zero there means "unlimited in this dimension".
+    pub ceiling: Budget,
+    /// Whether any dimension's ceiling is reached. While this is true no
+    /// generation varies anything and the archive takes no new cell.
+    pub exhausted: bool,
 }
 
 /// Appends a loop produced, as the writer wants them.

@@ -99,7 +99,23 @@ seeds = [
   "sha256:49051e5412412eb233bd9c14145cb57be972dc0412c713a58d7e16adac8e745b",
 ]
 offspring = 4
-budget_cost = 5
+# **The cost ceiling for the whole population, not per generation.** What the log
+# says has been spent is folded back at start-up, so a restart does not hand the
+# population its budget again — which is correct, and which means this number is
+# the total the stack will ever search for.
+#
+# It was `5`. The in-process fake provider prices a run at a fraction of a cent, so
+# five dollars bought about a thousand generations: a stack left up overnight
+# reached the ceiling, stopped varying, and from then on appended a `generation`
+# event every second with `evaluated: 0` and no cost. Nothing said why — the
+# archive read `occupied: 0` and the feed read `live`. The writer now stops and
+# says so (`GET /healthz` → `search.exhausted`), and this is raised so the demo
+# stack keeps searching for as long as anyone is likely to watch it.
+#
+# Nothing here reaches the network and nothing is spent: the only connection is
+# `inproc://fake`. Against a real provider this number is real money, and it is the
+# one line in this file to read before changing the connection.
+budget_cost = 500
 interval_ms = 1000
 
 # An archive with no `spec` means C5's own `default_spec` for the population's

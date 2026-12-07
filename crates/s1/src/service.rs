@@ -178,6 +178,13 @@ pub struct Service {
     /// for ever on a node with no search — which the route says rather than
     /// hiding behind an empty archive.
     pub search_snapshot: Option<crate::archive::SearchSnapshot>,
+    /// The population's budget position, published by the writer tick.
+    ///
+    /// `None` on a node with no search. It is here rather than folded in `health`
+    /// for the same reason `search_snapshot` is: the `PopulationState` lives in
+    /// the writer's task, and a read that locked it would contend with the
+    /// selection step.
+    pub search_status: Option<crate::loops::SearchStatus>,
 }
 
 impl Service {
@@ -217,6 +224,7 @@ impl Service {
             // Nothing has been committed yet, and an empty snapshot would claim a
             // view exists.
             search_snapshot: None,
+            search_status: None,
         }
     }
 
@@ -435,6 +443,14 @@ impl Service {
             "budget_alerts": self.ledger.soft_alerts(now),
             "scrub_violations": self.sink.violations(),
             "four_eyes": self.config.four_eyes,
+            // The search's budget position, or `null` where there is no search.
+            //
+            // A population that has spent its ceiling stops varying, so every
+            // later generation evaluates nothing and the archive takes no cell.
+            // Without this the state is indistinguishable from a broken loop:
+            // the feed is live, the generation counter climbs, and the archive is
+            // empty. `web/SPEC.md` rule 5 — always show why.
+            "search": self.search_status,
         })
     }
 
@@ -1352,6 +1368,51 @@ mod tests {
             1_000,
         );
         assert_eq!(response.status, 404, "{:?}", response.body);
+    }
+
+    /// A finished search is reported as finished, and a node with no search says
+    /// nothing rather than claiming a population that has spent nothing.
+    ///
+    /// The regression this pins: a population that reaches
+    /// `[search].budget_cost` stops varying, so every later generation evaluates
+    /// nothing and the archive takes no cell. For a whole session that was
+    /// indistinguishable from a broken loop — the feed was live, the generation
+    /// counter climbed and `GET /archive` served `occupied: 0` — because the one
+    /// figure that decides it was never published. `web/SPEC.md` rule 5.
+    #[test]
+    fn health_says_whether_the_search_has_spent_its_ceiling() {
+        let mut service = service();
+        let bare = service.handle("GET", "/healthz", None, &json!({}), 1_000);
+        assert!(
+            bare.body["search"].is_null(),
+            "a node with no search has no budget position: {:?}",
+            bare.body
+        );
+
+        service.search_status = Some(crate::loops::SearchStatus {
+            generation: 1_019,
+            members: 394,
+            spent: agent_contracts::types::Budget {
+                tokens: 1_548_300,
+                cost: 5.011_05,
+                wall_ms: 21_709,
+                runs: 35_160,
+            },
+            ceiling: agent_contracts::types::Budget {
+                tokens: 0,
+                cost: 5.0,
+                wall_ms: 0,
+                runs: 0,
+            },
+            exhausted: true,
+        });
+        let spent = service.handle("GET", "/healthz", None, &json!({}), 1_000);
+        assert_eq!(spent.body["search"]["exhausted"], json!(true));
+        // Both figures, because "exhausted" alone is a verdict with no evidence:
+        // the reader has to be able to see which ceiling was met and by how much.
+        assert_eq!(spent.body["search"]["spent"]["cost"], json!(5.011_05));
+        assert_eq!(spent.body["search"]["ceiling"]["cost"], json!(5.0));
+        assert_eq!(spent.body["search"]["generation"], json!(1_019));
     }
 
     #[test]
