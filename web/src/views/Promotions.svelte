@@ -129,6 +129,15 @@
                     </span>
                   {/if}
                 {/if}
+                <!-- How many results each side of the evidence holds. Counts, not
+                     figures: which side a verdict was judged on is a claim about the
+                     verdict, and the detail page is where the two are read apart. -->
+                <span class="why">
+                  {entry.inbound_gates} inbound · {entry.live_gates} live result{entry.live_gates ===
+                  1
+                    ? ''
+                    : 's'} recorded
+                </span>
               </td>
               <td class="num">
                 {#if entry.mirror_share == null}
