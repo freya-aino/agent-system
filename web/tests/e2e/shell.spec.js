@@ -21,15 +21,18 @@
 import { expect, test } from '@playwright/test'
 import { fixture, mockS1, TOKENS } from '../support/s1.js'
 
-/** The nav, in the order the rail lists it. */
+/** The rail entries that lead to a view, in the order the rail lists them, with the
+ *  hash each one is expected to produce. The hashes are the router table's paths
+ *  (`lib/router.js`), which is also what an operator pastes into a channel. */
 const VIEWS = [
-  ['archive', 'Archive'],
-  ['served', 'Served surface'],
-  ['swarms', 'Swarms'],
-  ['promotions', 'Promotions'],
-  ['allocation', 'Allocation'],
-  ['capacity', 'Capacity'],
-  ['operations', 'Operations'],
+  ['#/', 'Overview'],
+  ['#/served', 'Served surface'],
+  ['#/members', 'Live members'],
+  ['#/archive', 'Archive'],
+  ['#/promotions', 'Promotions'],
+  ['#/allocation', 'Allocation'],
+  ['#/capacity', 'Capacity'],
+  ['#/experiments', 'Operations'],
 ]
 
 /** What a node that has never issued a policy or registered a deployment serves. */
@@ -44,6 +47,10 @@ const EMPTY = {
   functions: { functions: [] },
   promotions: { pending: [], decided: [] },
 }
+
+/** The nav rail. Scoped, because Overview's tiles deep-link into the same views
+ *  and an unscoped link lookup would find two of them. */
+const rail = (page) => page.locator('nav[aria-label="views"]')
 
 /** Collect anything the page throws. One uncaught error is the failure. */
 function watch(page) {
@@ -62,20 +69,20 @@ for (const empty of [false, true]) {
     await page.goto('/')
     await page.waitForSelector('main')
 
-    for (const [route, label] of VIEWS) {
-      await page.getByRole('link', { name: label, exact: true }).click()
-      await expect(page).toHaveURL(new RegExp(`#${route}$`))
+    for (const [hash, label] of VIEWS) {
+      await rail(page).getByRole('link', { name: label, exact: true }).click()
+      await expect(page).toHaveURL(new RegExp(`${hash.replace('/', '\\/')}$`))
       // A heading of its own, so "rendered" means the view ran and not merely that
       // the shell survived. `h1` or `h2`: Archive titles itself as the page and the
       // rest as sections, which is the right outline and not a thing to normalise
       // for a test's convenience.
       await expect(page.locator('main h1, main h2').first()).toBeVisible()
-      expect(errors, `${route} threw`).toEqual([])
+      expect(errors, `${hash} threw`).toEqual([])
     }
 
     // And the rail still works after the last one: the failure mode this spec is
     // about is a view that kills the ones after it.
-    await page.getByRole('link', { name: 'Archive', exact: true }).click()
+    await rail(page).getByRole('link', { name: 'Archive', exact: true }).click()
     await expect(page.locator('main h1')).toBeVisible()
     expect(errors).toEqual([])
   })

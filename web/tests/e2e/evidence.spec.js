@@ -37,7 +37,7 @@ test('a live fitness with no n renders "no evidence", never a number', async ({ 
     fitness: member.fitness.map((record) => ({ ...record, n: null, distribution: null })),
   }))
   await mockS1(page, { members: noEvidence })
-  await openView(page, 'swarms')
+  await openView(page, 'members')
 
   const row = memberRow(page, INTERNAL)
   await expect(row).toBeVisible()
@@ -55,7 +55,7 @@ test('a figure with its n renders both, and the interval travels with the mean',
   page,
 }) => {
   await mockS1(page)
-  await openView(page, 'swarms')
+  await openView(page, 'members')
 
   const row = memberRow(page, FRONT)
   await expect(row.locator('.dist strong')).toHaveText('0.820')
@@ -73,7 +73,7 @@ test('an n below twenty is marked, so confidence tracks the evidence', async ({ 
     })),
   }))
   await mockS1(page, { members: thin })
-  await openView(page, 'swarms')
+  await openView(page, 'members')
 
   await expect(memberRow(page, INTERNAL).locator('.dist .n.thin')).toHaveText('n=7')
   // And the well-evidenced one is not marked: a marker on everything marks nothing.
@@ -126,7 +126,7 @@ test('a withheld share and an unoccupied slot render absent, never as 0%', async
     members: golden.members.map((member) => ({ ...member, slot: null, share: null })),
   }
   await mockS1(page, { members: withheld })
-  await openView(page, 'swarms')
+  await openView(page, 'members')
 
   const row = memberRow(page, FRONT)
   await expect(row.locator('td').nth(1)).toHaveText('—')
@@ -160,7 +160,7 @@ test('with every numeric field nulled, no bare numeral is rendered anywhere', as
     })),
   }
   await mockS1(page, { members: nulled })
-  await openView(page, 'swarms')
+  await openView(page, 'members')
 
   await expect(page.locator('main .missing').first()).toBeVisible()
   // Scoped to `main`: the feed indicator reports the log cursor, which is a

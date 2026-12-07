@@ -31,12 +31,12 @@ const MUTATIONS = [
     // null — so the control does not exist to be clicked, let alone refused.
     missing: 'the Allocation draft panel does not render',
   },
-  { view: 'operations', control: 'Drain everything', path: '**/killswitch', method: 'POST' },
-  { view: 'operations', control: 'Stop everything', path: '**/killswitch', method: 'POST' },
-  { view: 'operations', control: 'release', path: '**/killswitch/*', method: 'DELETE' },
-  { view: 'operations', control: 'pause', path: '**/experiments/*/pause', method: 'POST' },
-  { view: 'operations', control: 'resume', path: '**/experiments/*/resume', method: 'POST' },
-  { view: 'operations', control: 'cancel', path: '**/experiments/*/cancel', method: 'POST' },
+  { view: 'experiments', control: 'Drain everything', path: '**/killswitch', method: 'POST' },
+  { view: 'experiments', control: 'Stop everything', path: '**/killswitch', method: 'POST' },
+  { view: 'experiments', control: 'release', path: '**/killswitch/*', method: 'DELETE' },
+  { view: 'experiments', control: 'pause', path: '**/experiments/*/pause', method: 'POST' },
+  { view: 'experiments', control: 'resume', path: '**/experiments/*/resume', method: 'POST' },
+  { view: 'experiments', control: 'cancel', path: '**/experiments/*/cancel', method: 'POST' },
 ]
 
 const FORBIDDEN = refusal(

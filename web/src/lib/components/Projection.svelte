@@ -40,7 +40,7 @@
 
 <style>
   .projection {
-    color: var(--muted);
+    color: var(--fg-3);
     font-size: 0.85em;
     margin: 0.4rem 0 1rem;
     line-height: 1.4;

@@ -43,18 +43,31 @@ that only the dev proxy was making work. It needs a built `dist/` and a running
 
 ## What the views are for
 
-| View | What it answers |
-|---|---|
-| Served surface | What can the outside world actually call, per protocol, against which schemas? |
-| Swarms | Which members are serving, which candidates are being measured on the live system, and what is each one's fitness **with `n`**? |
-| Promotions | What is waiting to be incorporated, on what evidence (live versus inbound), and what is still blocking it? |
-| Allocation | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? |
-| Capacity | Is front-facing p99 under the target, how much capacity is internal work getting, and **why** did the controller settle there? |
-| Operations | Experiments, queue depth with reserved cost, budget spend, and the kill switch. |
+| View | Route | What it answers |
+|---|---|---|
+| Overview | `#/` | What needs me, right now? Every tile is a read and a deep link; nothing on it mutates. |
+| Served surface | `#/served` | What can the outside world actually call, per protocol, against which schemas? |
+| Live members | `#/members` | Which members are serving, which candidates are being measured on the live system, and what is each one's fitness **with `n`**? |
+| Promotions | `#/promotions` | What is waiting to be incorporated, on what evidence (live versus inbound), and what is still blocking it? |
+| Allocation | `#/allocation` | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? |
+| Capacity | `#/capacity` | Is front-facing p99 under the target, how much capacity is internal work getting, and **why** did the controller settle there? |
+| Operations | `#/experiments`, `#/budgets`, `#/safety` | Experiments, queue depth with reserved cost, budget spend, and the kill switch. |
 
 `SPEC.md` is what this interface is *for*: the four acts it exists to make safe, the
 seven rules it holds to as acceptance criteria, and the full view inventory. The
 table above is the subset that is built today.
+
+The routes are `lib/router.js`'s table and nothing else builds a URL. Campaigns,
+Audit, Promotion detail, Lineage and Unit are routes with no view yet: the rail
+lists the first two and marks them, and every one of them lands on a page that says
+the view is not written rather than on a page answering a different question. Hash
+routing is deliberate — S1 serves every unmatched GET as an asset, so a path-based
+router would need the service's route table changed for the sake of the URL bar, and
+the fragment never reaches the service.
+
+Operations answers three of the inventory's routes because it is still one page
+holding Experiments, Budgets and Safety. Splitting it is part of porting the six old
+views off `Fetch.svelte`.
 
 ## Rules this UI follows
 

@@ -39,6 +39,8 @@ on purpose, and a running system produces almost none of them on demand.
 | `idempotency.spec.js` | One key per intent, so a double click cannot act twice. |
 | `feed.spec.js` | Unnamed frames are received, `lagged` is a boundary and not a gap, a reconnect resumes from the cursor, and the indicator tells a quiet system from a broken feed. |
 | `projection.spec.js` | Rule 4. Every panel says it is a fold of the log and when it was read; every bounded window says it is a window. |
+| `router.spec.js` | The URL is the saved query. A parameterised route reaches its own route and not a lookalike, a pasted query survives, an unmatched path says the link is bad, and back works. |
+| `overview.spec.js` | The landing view. No mutation leaves it, every tile deep-links, one `/deployments` fetch feeds three panels, and an empty read is absent with a reason rather than a zero. |
 
 Fixtures in `fixtures/*.json` are **golden**: a Rust test generates them from the
 service's own types and overwrites them. Any file still carrying a `_note` is a
@@ -55,11 +57,12 @@ A test that records a rule the UI cannot satisfy yet is marked `test.fixme` with
 line naming what is missing. A failing expectation recorded is worth more than a test
 quietly not written. As of this writing that is: the `code`, status and `needs` of a
 refused **mutation** (`Refusal.svelte` renders all three; no view passes a mutation's
-error to it yet), a retry on a retryable mutation, a double-clicked mutation reusing
-its key (`idempotencyKey` mints a fresh UUID per call, which defeats the mechanism),
-every panel's "a fold of the log, as of …" line (`Projection.svelte` exists; no view
-uses it), the bounded-window caveats outside the event strip, and the feed indicator's
-place in the header.
+error to it yet), a retry on a retryable mutation, and the "a fold of the log, as of
+…" line on the six views still reading through `Fetch.svelte` — the only place that
+knows when a load returned, and it does not pass the moment to its slot. Archive and
+Overview read through `stores/resource.js` and `components/Panel.svelte` instead, and
+are held to that line as passing tests rather than recorded ones; the port off
+`Fetch.svelte` is what the rest are waiting on.
 
 ## What the live tier needs, and why it is not here yet
 

@@ -86,12 +86,12 @@
     font-family: ui-monospace, monospace;
   }
   .status {
-    color: var(--muted);
+    color: var(--fg-3);
     font-variant-numeric: tabular-nums;
     font-size: 0.85em;
   }
   .act {
-    color: var(--muted);
+    color: var(--fg-3);
     font-size: 0.85em;
   }
   .detail {
@@ -102,15 +102,15 @@
     font-size: 0.9em;
   }
   .needs code {
-    background: var(--chip);
+    background: var(--surface-2);
     padding: 0 0.25em;
     border-radius: 3px;
   }
   .sep {
-    color: var(--muted);
+    color: var(--fg-3);
   }
   .muted {
-    color: var(--muted);
+    color: var(--fg-3);
   }
   .small {
     font-size: 0.85em;
