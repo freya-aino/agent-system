@@ -14,9 +14,9 @@
   // component that renders the read's age — one sentence, in one place, that a panel
   // cannot be written without.
   //
-  // One read: `GET /deployments` answers the ring along with the members and the
-  // functions, so this page, Live members and Served surface are three readings of
-  // one resource rather than three polls of the same bytes.
+  // One read: `GET /deployments` answers the ring along with the members, so this
+  // page and Live members are two readings of one resource rather than two polls of
+  // the same bytes.
   import Panel from '../lib/components/Panel.svelte'
   import Spark from '../lib/Spark.svelte'
   import { listDeployments } from '../lib/api/routes.js'

@@ -9,8 +9,8 @@
   // **One read.** `GET /deployments` answers full `DeploymentView`s, members
   // included (`crates/s1/src/readmodel.rs`), so the separate
   // `/deployments/{root}/members` fetch this view used to make bought a second
-  // `as of` time for an answer the first request already held. Served surface and
-  // Capacity read the same resource.
+  // `as of` time for an answer the first request already held. Capacity reads the
+  // same resource.
   //
   // **Drain is a policy edit, not a dispatch.** `POST /deployments/{root}/drain`
   // sets this deployment's *draft* state to `draining` and its share to zero

@@ -6,9 +6,9 @@
 // system. And every bounded window has to say it is a window, because a list that
 // ends is read as a history that ended.
 //
-// Four of the eight panels below pass now. `views/Served.svelte`,
-// `views/Swarms.svelte`, `views/Capacity.svelte` and `views/Allocation.svelte` are
-// on `lib/stores/resource.js` and `lib/components/Panel.svelte`, which renders
+// Three of the seven panels below pass now. `views/Swarms.svelte`,
+// `views/Capacity.svelte` and `views/Allocation.svelte` are on
+// `lib/stores/resource.js` and `lib/components/Panel.svelte`, which renders
 // `Projection` after every panel body — so a view cannot show a figure without
 // showing what the figure is. The four that remain belong to Promotions and
 // Operations, which are still on `Fetch.svelte`; that component knows when a load
@@ -25,7 +25,6 @@ import { fixture, mockS1, openView, openFeed } from '../support/s1.js'
 // whether the view is on `Panel`; `whole` is false where the heading carries the
 // panel's subject after it, as Capacity's does — one plate per deployment.
 const PANELS = [
-  { view: 'served', heading: 'Advertised functions', ported: true },
   { view: 'members', heading: 'Serving', ported: true },
   { view: 'members', heading: 'Internal cohort', ported: true },
   { view: 'promotions', heading: 'Promotion queue', ported: false },

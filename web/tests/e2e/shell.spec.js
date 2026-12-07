@@ -26,7 +26,6 @@ import { fixture, mockS1, TOKENS } from '../support/s1.js'
  *  (`lib/router.js`), which is also what an operator pastes into a channel. */
 const VIEWS = [
   ['#/', 'Overview'],
-  ['#/served', 'Served surface'],
   ['#/members', 'Live members'],
   ['#/archive', 'Archive'],
   ['#/promotions', 'Promotions'],

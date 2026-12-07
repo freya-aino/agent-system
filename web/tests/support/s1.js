@@ -97,8 +97,8 @@ export function experimentsInEveryState() {
 /**
  * The golden fleet, with `change` applied to each member of each deployment.
  *
- * Live members, Served surface and Capacity read **one** resource: `GET
- * /deployments` answers full `DeploymentView`s, members included
+ * Live members and Capacity read **one** resource: `GET /deployments` answers full
+ * `DeploymentView`s, members included
  * (`crates/s1/src/readmodel.rs`). So a case about a member is composed here, in the
  * deployment that holds it — overriding `/deployments/{root}/members` would compose
  * a case against a route no view calls any more, and the test would pass while the

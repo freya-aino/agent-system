@@ -46,7 +46,6 @@ that only the dev proxy was making work. It needs a built `dist/` and a running
 | View | Route | What it answers |
 |---|---|---|
 | Overview | `#/` | What needs me, right now? Every tile is a read and a deep link; nothing on it mutates. |
-| Served surface | `#/served` | What can the outside world actually call, per protocol, against which schemas? |
 | Live members | `#/members` | Which members are serving, which candidates are being measured on the live system, and what is each one's fitness **with `n`**? |
 | Promotions | `#/promotions` | What is waiting to be incorporated, on what evidence (live versus inbound), and what is still blocking it? |
 | Allocation | `#/allocation` | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? |

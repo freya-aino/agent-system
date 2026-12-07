@@ -1,15 +1,15 @@
 // One resource, read three ways — and one act that says what it actually did.
 //
-// `GET /deployments` answers full `DeploymentView`s: instances, members, functions
-// and the 240-sample capacity ring (`crates/s1/src/readmodel.rs`). Served surface,
-// Live members and Capacity are therefore three readings of **one** fold, not three
-// polls of the same bytes. Each of those views used to fetch `/deployments` for the
-// bundle list and then a second route for the thing it was actually showing, which
+// `GET /deployments` answers full `DeploymentView`s: instances, members and the
+// 240-sample capacity ring (`crates/s1/src/readmodel.rs`). Live members and Capacity
+// are therefore two readings of **one** fold, not two polls of the same bytes. Both
+// views used to fetch `/deployments` for the bundle list and then a second route for
+// the thing they were actually showing, which
 // bought a second `as of` time for an answer the first request already held — and
 // two panels disagreeing about one deployment is exactly what rule 4's sentence is
 // supposed to make impossible.
 //
-// `overview.spec.js` pins the same property for Overview's three panels. This file
+// `overview.spec.js` pins the same property for Overview's two panels. This file
 // pins it per view, and pins the one mutation on Live members: drain edits the
 // **draft** policy and nothing more, so the page says so rather than claiming an
 // effect S1 cannot have. S2 pulls.
@@ -31,13 +31,8 @@ async function count(page, patterns) {
 }
 
 const ONE_FOLD = [
-  {
-    view: 'served',
-    // The panel has rendered, so the read has landed: without something to wait on,
-    // a count of one is also what a page that fetched nothing scores.
-    shows: 'Advertised functions',
-    second: '**/deployments/*/functions',
-  },
+  // The panel has rendered, so the read has landed: without something to wait on, a
+  // count of one is also what a page that fetched nothing scores.
   { view: 'members', shows: 'Internal cohort', second: '**/deployments/*/members' },
   { view: 'capacity', shows: 'Capacity and latency', second: '**/deployments/*/members' },
 ]

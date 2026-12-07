@@ -19,7 +19,6 @@
   // would have two answers.
   import Archive from './views/Archive.svelte'
   import Overview from './views/Overview.svelte'
-  import Served from './views/Served.svelte'
   import Swarms from './views/Swarms.svelte'
   import Promotions from './views/Promotions.svelte'
   import Allocation from './views/Allocation.svelte'
@@ -41,7 +40,6 @@
   // Splitting it is the port off `Fetch.svelte`, not this change.
   const VIEWS = {
     overview: Overview,
-    served: Served,
     members: Swarms,
     archive: Archive,
     promotions: Promotions,
@@ -61,7 +59,6 @@
   // has no audit view" indistinguishable from "I cannot find it".
   const RAIL = [
     { to: '/', names: ['overview'], label: 'Overview' },
-    { to: '/served', names: ['served'], label: 'Served surface' },
     { to: '/members', names: ['members'], label: 'Live members' },
     { to: '/archive', names: ['archive'], label: 'Archive' },
     { to: '/campaigns', names: ['campaigns'], label: 'Campaigns' },
