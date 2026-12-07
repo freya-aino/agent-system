@@ -13,6 +13,15 @@ pool_admitted    { pool[ix]: string, unit: HashId, rank: number, displaced: Hash
 pool_evicted     { pool[ix]: string, unit: HashId, reason: "cap"|"rank"|"quarantined"|"spec_change" }
 elite_replaced   { archive[ix]: HashId, cell: string, old: HashId?, new: HashId,
                    descriptor: map<string, number>, comparison: HashId }   // PairedComparison object
+archive_recorded { archive[ix]: HashId, generation: int,
+                   shown: [{ unit: HashId, record: HashId }] }   // Evaluated objects
+                   // What one archive was shown in one generation, in the order it was shown, and
+                   // the generation boundary that closes it. The replay input of C5's `rebuild`:
+                   // `elite_replaced` names only the cells that changed, and a view is every entry
+                   // registered, so a fold of elite replacements alone rebuilds a different archive.
+                   // One per archive commit including the ones that showed nothing, because dwell is
+                   // counted in generations and a boundary nothing recorded would make every
+                   // incumbent younger than it is.
 shard_split      { from[ix]: ShardId, to: [ShardId], at_seq: int, population: string }
 
 // experiments
@@ -103,6 +112,7 @@ component. Registering a name here is the only extension mechanism (contracts RE
 | `NodeFailDetail` | C6 optimizer | `Outcome.detail_ref` for `node_fail` |
 | `OperatorDiff` | C6 optimizer | `Provenance.diff_ref` |
 | `ArchiveSpec`, `RebalanceProposal` | C5 archive | objects referenced by `elite_replaced`, `dataset_built` |
+| `Evaluated` | C3 metrics | object referenced by `archive_recorded.shown[].record` (`DomainTag::Evaluation`) |
 | `ValueModel` | C7 meta-optimizer | object referenced by `surrogate_used` |
 | `GatePolicy` | C9 promotion | object referenced by `gate_result.policy` |
 | `FeedDefinition` | C12 observability | dashboard feeds; never leaves S1 |

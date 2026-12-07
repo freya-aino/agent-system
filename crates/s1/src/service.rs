@@ -2525,6 +2525,7 @@ mod tests {
             &filled.view,
             &filled.metric,
             1_700_000_000_000,
+            crate::archive::SnapshotRebuild::none(),
         ));
 
         let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
@@ -2623,6 +2624,7 @@ mod tests {
             &filled.view,
             &filled.metric,
             1_700_000_000_000,
+            crate::archive::SnapshotRebuild::none(),
         ));
 
         let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
@@ -2677,7 +2679,12 @@ mod tests {
 
         let filled = crate::tests_support::filled_archive();
         let elsewhere = MetricRef::from(HashId::from_sha256([0x5e; 32]));
-        let snap = crate::archive::snapshot(&filled.view, &elsewhere, 7_000);
+        let snap = crate::archive::snapshot(
+            &filled.view,
+            &elsewhere,
+            7_000,
+            crate::archive::SnapshotRebuild::none(),
+        );
 
         assert_eq!(
             snap.metric, elsewhere,
@@ -2706,7 +2713,12 @@ mod tests {
 
         // And the other direction: under the metric the cells were taken on, every
         // one carries its figure and nothing claims an absence.
-        let real = crate::archive::snapshot(&filled.view, &filled.metric, 7_000);
+        let real = crate::archive::snapshot(
+            &filled.view,
+            &filled.metric,
+            7_000,
+            crate::archive::SnapshotRebuild::none(),
+        );
         assert_eq!(real.without_fitness, 0);
         for cell in &real.cells {
             assert!(cell.absent.is_none(), "a figure and a reason it is missing");

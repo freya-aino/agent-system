@@ -37,6 +37,15 @@ pub enum DomainTag {
     /// restart restores from, stored under their own tag so a policy's bytes can
     /// never be read back as some other kind of object.
     Policy,
+    /// One `Evaluated` (C3): a `FitnessRecord` with the per-`(task, seed)` samples
+    /// the paired test needs. Its own tag and not `Metric`, for the same reason
+    /// `Policy` is not `Manifest` — a `MetricDef`'s bytes and a measurement of a
+    /// Unit under that definition are different kinds of object, and a tag they
+    /// shared would let one be read back as the other.
+    ///
+    /// An archive placement is decided on one of these, so a view that is a fold of
+    /// the log needs them addressable: see `agent_s1::archive`.
+    Evaluation,
 }
 
 impl DomainTag {
@@ -53,6 +62,7 @@ impl DomainTag {
             DomainTag::PriceTable => "price_table",
             DomainTag::Provenance => "provenance",
             DomainTag::Policy => "policy",
+            DomainTag::Evaluation => "evaluation",
         }
     }
 }

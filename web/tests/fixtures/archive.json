@@ -75,6 +75,17 @@
   },
   "generation": 10,
   "metric": "sha256:aa1a2cb74d10845e058b66d61213ff0fba1d50f047df429cae6465f302abb035",
+  "rebuild": {
+    "generations": 0,
+    "missing": 0,
+    "named": 0,
+    "refused": 0,
+    "shown": 0,
+    "state": "empty",
+    "through_seq": 0,
+    "under_other_spec": 0,
+    "unreadable": 0
+  },
   "rebuilt": false,
   "spec": {
     "axes": [

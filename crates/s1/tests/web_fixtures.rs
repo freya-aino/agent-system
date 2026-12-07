@@ -35,9 +35,11 @@
 //!   view can be built against. So this drives the route the way a searching node
 //!   does: C5's own default L2 spec, filled through `register` and
 //!   `update_fitness`, published into the service the way the writer tick
-//!   publishes it. `rebuilt` is `false` and `cells` holds only occupied cells,
-//!   both of which are the service's own doing and neither of which is arranged
-//!   here.
+//!   publishes it. `cells` holds only occupied cells, which is the service's own
+//!   doing and not arranged here. `rebuilt` is `false` and `rebuild.state` is
+//!   `empty` because this view is built in memory and no log was folded into it —
+//!   the honest value for a writer with no log, and the one case the three states
+//!   exist to keep apart from a restarted population's.
 //! - **No payload, anywhere.** Production keeps none, the envelope is content-free
 //!   and `samples_ref` is always absent. There is nothing to put in a fixture.
 //!
@@ -428,6 +430,10 @@ async fn the_web_fixtures_are_what_the_service_serves() {
         &filled.view,
         &filled.metric,
         NOW,
+        // Nothing was folded into this view: it is built in memory by
+        // `tests_support::filled_archive`, so the honest value is the one a writer
+        // with no log would publish.
+        agent_s1::archive::SnapshotRebuild::none(),
     ));
     check("archive", &read(&mut service, "/archive"));
 }
