@@ -1166,6 +1166,48 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   a reader sees the answer is not a window.
 - **`POST /deployments/{root}/drain` can never succeed** — routed, authorized,
   tested as mutating, handler returns 503.
+- **Closed: `GET /budgets` serves the accounts, so a spend can be checked before
+  it is made.** The route served `{entries, alerts}` — the ledger's settled lines
+  and the accounts over a soft cap — and the ledger's own state reached no reader:
+  not the caps, not `committed`, not the outstanding reservations, not the
+  reconciliation that pauses a scope on a discrepancy. An account under which
+  nothing had finished was therefore invisible on the one route about money, which
+  is the whole of what `web/SPEC.md`'s fourth act requires on screen *before* the
+  click, and why the Budgets view was unbuildable as specced. It now serves
+  `accounts`: per account the id, scope, subject, parent and chain, the state, the
+  caps, `settled`, `reserved`, `committed` and the headroom under each cap.
+  `settled` and `reserved` are published apart because they are different claims —
+  one is money spent, the other money about to be — while `committed` is their sum
+  and is the figure `Ledger::reserve` actually checks a cap against. Two rules
+  decided the shape rather than taste: **absent is not zero**, so a missing soft
+  cap is `null` and a dimension whose cap is 0 (which `exceeds` reads as
+  unbounded) has `null` headroom rather than 0, which would say "nothing left"
+  about the account that can spend without limit; and **a figure travels with what
+  it is a figure of**, so every account carries the window its totals are over,
+  with an absent `from` for an all-time cap. An overrun is published as a negative
+  headroom rather than clamped, because settlement charges what a run spent and
+  `Ledger::settle` then marks the account exhausted. `entries` and `alerts` are
+  unchanged, so a caller that read them still reads them.
+- **Closed: issuing an allocation policy appends an event.** `issue_policy` signed
+  a policy, stored it, returned it and appended nothing, so who issued which
+  version was answerable only from the policy currently in force — which the next
+  issuance overwrites and which a restart reads back from nowhere. An admin action
+  with no event is the one gap this system cannot have, and `web/SPEC.md`'s second
+  act is about reading it afterwards. `policy_issued` is a new kind, registered in
+  `events.md`, in the store's indexed-field table (on `policy`) and in the typed
+  registry in the same change as its emitter, and appended through the one path
+  that appends. It names the actor, the version, the policy id and the signing
+  key's id; the signature's bytes and the policy body stay out, because S2 pulls
+  the policy and a copy in the log would be a second source of truth for what is in
+  force. `POST /policy/auto-incorporate` was not in the same position — it did
+  append — but it appended as `approved`, C9's decision on a promotion proposal,
+  with no `proposal`: the field the store indexes `approved` on, so the event was
+  unfindable by the only index its kind declares, and it sat in the set
+  `loops::fold_standing` reads for clean human promotions, escaping that count only
+  because `class_of` reads `scope` and `class` while the class is in
+  `change_class`. It is now `auto_incorporate_set`, registered the same way. Both
+  kinds joined `obs::feed::AUDIT_KINDS`, whose doc comment already claimed to cover
+  configuration changes and covered none.
 - **Closed: the OpenAPI document covers exactly the routes the router serves.** The
   colon forms and the three omitted routes were already gone — the table had been
   rewritten and the test that pinned `:approve` with it — but only one direction was

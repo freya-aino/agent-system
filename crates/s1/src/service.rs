@@ -340,9 +340,18 @@ impl Service {
             Route::ListJobs => Ok(ApiResponse::ok(json!({
                 "shards": self.shard_depths(now),
             }))),
+            // `accounts` is **added**: `entries` and `alerts` are what they were, so
+            // a caller that read them still reads them. Without the accounts the
+            // route answered nothing about a budget until a run had finished under
+            // it, and the headroom `web/SPEC.md`'s fourth act requires before a
+            // dispatch was on no response at all.
             Route::ListBudgets => Ok(ApiResponse::ok(json!({
+                "accounts": self.ledger.accounts_view(now),
                 "entries": self.ledger.entries(),
                 "alerts": self.ledger.soft_alerts(now),
+                // Every figure here is a fold of the ledger at this instant; the
+                // per-account window says what each total is a total over.
+                "as_of": now,
             }))),
             Route::SetBudget(id) => self.set_budget(id, body),
 
@@ -1042,6 +1051,24 @@ impl Service {
         let diff = crate::policy::diff(self.policy_in_force.as_ref(), &draft);
         self.policy_draft = Some(draft);
         self.policy_in_force = Some(policy.clone());
+        // The audit record. Issuing a policy decided what every instance will serve
+        // and appended nothing, so "who issued which version" was answerable only
+        // from the policy currently in force — which the next issuance overwrites,
+        // and which a restart reads back from nowhere. The event names the actor,
+        // the version, the policy id and the key that signed it; the signature and
+        // the policy body stay out, because S2 pulls the policy and a copy here
+        // would be a second source of truth for what is in force.
+        self.outbox.push(Draft {
+            kind: "policy_issued",
+            subject: policy.policy_id.clone(),
+            data: json!({
+                "policy": policy.policy_id,
+                "version": policy.version,
+                "actor": actor_name(actor),
+                "key_id": policy.signature.key_id,
+            }),
+            evidence: vec![],
+        });
         Ok(ApiResponse::created(json!({
             "policy": policy,
             "diff": diff,
@@ -1062,12 +1089,19 @@ impl Service {
         self.config.auto_incorporate.insert(class.to_owned(), on);
         // Turning it on is itself an audited event: it is the hand-over of the
         // decision that changes what a client is served.
+        //
+        // Its own kind. It was appended as `approved`, which is C9's decision on a
+        // promotion proposal: no `proposal` field, which is what the store indexes
+        // `approved` on, so the event could not be found by the one index its kind
+        // declares — and it sat in the set `loops::fold_standing` reads for clean
+        // human promotions, escaping the count only because the class is in
+        // `change_class` here while `class_of` reads `scope` and `class`.
         self.outbox.push(Draft {
-            kind: "approved",
+            kind: "auto_incorporate_set",
             subject: HashId::from_sha256([0; 32]),
             data: json!({
-                "auto_incorporate": on,
                 "change_class": class,
+                "enabled": on,
                 "actor": actor_name(actor),
             }),
             evidence: vec![],
@@ -1532,6 +1566,131 @@ mod tests {
         assert_eq!(spent.body["search"]["spent"]["cost"], json!(5.011_05));
         assert_eq!(spent.body["search"]["ceiling"]["cost"], json!(5.0));
         assert_eq!(spent.body["search"]["generation"], json!(1_019));
+    }
+
+    /// `GET /budgets` served the ledger's settled lines and the soft-cap alerts
+    /// and nothing about any account, so a budget under which nothing had finished
+    /// said nothing at all — not the cap that had just been set, not what was
+    /// reserved against it, not what was left. That is the whole of what
+    /// `web/SPEC.md`'s fourth act requires on screen *before* a dispatch, which is
+    /// why the Budgets view could not be built against this route.
+    #[test]
+    fn budgets_publish_the_caps_and_the_headroom_a_dispatch_is_checked_against() {
+        const T: Timestamp = 1_700_000_000_000;
+        let mut service = service();
+        let set = service.handle(
+            "POST",
+            "/budgets/exp-1",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "b-1",
+                "cap": {"tokens": 1_000_000, "cost": 100.0, "wall_ms": 0, "runs": 0},
+                "soft_cap": {"tokens": 0, "cost": 80.0, "wall_ms": 0, "runs": 0},
+                "window_ms": 3_600_000u64,
+            }),
+            T,
+        );
+        assert_eq!(set.status, 200, "{:?}", set.body);
+
+        // One run finished and one job still in flight: what was spent and what is
+        // about to be are different claims, and the caps are checked against both.
+        let in_flight = crate::budget::cost_cap(4.0);
+        service
+            .ledger
+            .reserve("j-1", "exp-1", &in_flight, T + 1_000)
+            .expect("the reservation");
+        service
+            .ledger
+            .settle(
+                "j-1",
+                "run-1",
+                &agent_contracts::types::Budget {
+                    tokens: 1_000,
+                    cost: 1.5,
+                    wall_ms: 500,
+                    runs: 1,
+                },
+                T + 2_000,
+            )
+            .expect("the settlement");
+        service
+            .ledger
+            .reserve("j-2", "exp-1", &in_flight, T + 2_000)
+            .expect("the second reservation");
+
+        let body = service
+            .handle("GET", "/budgets", Some("t-ops"), &json!({}), T + 3_000)
+            .body;
+        let account = &body["accounts"][0];
+        assert_eq!(account["id"], json!("exp-1"));
+        assert_eq!(account["scope"], json!("global"));
+        assert_eq!(account["cap"]["cost"], json!(100.0));
+        assert_eq!(account["soft_cap"]["cost"], json!(80.0));
+        assert_eq!(account["settled"]["cost"], json!(1.5));
+        assert_eq!(account["reserved"]["cost"], json!(4.0));
+        assert_eq!(account["committed"]["cost"], json!(5.5));
+        // Headroom is against what is committed, reservations included — the figure
+        // before the dispatch rather than after it, which is what the act asks for.
+        assert_eq!(account["headroom"]["cost"], json!(94.5));
+        assert_eq!(account["headroom"]["tokens"], json!(999_000));
+        assert_eq!(account["soft_headroom"]["cost"], json!(74.5));
+        assert_eq!(account["soft_cap_crossed"], json!(false));
+        assert_eq!(account["state"], json!("open"));
+        assert_eq!(account["dispatchable"], json!(true));
+        assert!(
+            account["blocked_by"].is_null(),
+            "nothing refused: {account:?}"
+        );
+        assert_eq!(account["chain"], json!(["exp-1"]));
+        // A committed total is a total over a window, and says which.
+        assert_eq!(account["window"]["window_ms"], json!(3_600_000));
+        assert_eq!(account["window"]["from"], json!(T + 3_000 - 3_600_000));
+        assert_eq!(account["window"]["to"], json!(T + 3_000));
+        assert_eq!(body["as_of"], json!(T + 3_000));
+        // And what the route said before, it still says.
+        assert_eq!(body["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(body["alerts"], json!([]));
+    }
+
+    /// Rule 6, on the one response where a zero would read as the opposite of the
+    /// truth: `exceeds` treats a cap dimension of 0 as unbounded, so a headroom of
+    /// 0 published for an unbounded dimension would say "nothing left" about the
+    /// account that can spend without limit.
+    #[test]
+    fn a_budget_with_no_soft_cap_publishes_no_soft_cap_rather_than_one_of_zero() {
+        let mut service = service();
+        let set = service.handle(
+            "POST",
+            "/budgets/cost-only",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "b-1",
+                "cap": {"tokens": 0, "cost": 10.0, "wall_ms": 0, "runs": 0},
+            }),
+            1_000,
+        );
+        assert_eq!(set.status, 200, "{:?}", set.body);
+
+        let body = service
+            .handle("GET", "/budgets", Some("t-ops"), &json!({}), 2_000)
+            .body;
+        let account = &body["accounts"][0];
+        assert!(
+            account["soft_cap"].is_null() && account["soft_headroom"].is_null(),
+            "an account with no soft cap has none, not one of 0: {account:?}"
+        );
+        assert_eq!(account["headroom"]["cost"], json!(10.0));
+        for dimension in ["tokens", "wall_ms", "runs"] {
+            assert!(
+                account["headroom"][dimension].is_null(),
+                "{dimension} has no ceiling, so it has no headroom figure: {account:?}"
+            );
+        }
+        // And an all-time account has no window start, rather than one at the epoch.
+        assert!(
+            account["window"]["window_ms"].is_null() && account["window"]["from"].is_null(),
+            "{account:?}"
+        );
     }
 
     #[test]
@@ -2061,6 +2220,68 @@ mod tests {
         );
     }
 
+    /// `issue_policy` signed a policy, stored it, returned it — and appended
+    /// nothing. So who issued which version was answerable only from the policy
+    /// currently in force, which the next issuance overwrites and which a restart
+    /// reads back from nowhere. `web/SPEC.md`'s second act is precisely about
+    /// reading that afterwards.
+    #[test]
+    fn issuing_a_policy_appends_who_issued_which_version() {
+        let mut service = service();
+        let root = HashId::from_sha256([7; 32]);
+        let issued = service.handle(
+            "POST",
+            "/policy",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "p-1",
+                "deployments": [{"root": root, "state": "active", "share": 1.0}],
+            }),
+            1_000,
+        );
+        assert_eq!(issued.status, 201, "{:?}", issued.body);
+        let policy = service.policy_in_force.clone().expect("a policy in force");
+
+        let drafts = service.take_outbox();
+        let event = drafts
+            .iter()
+            .find(|draft| draft.kind == "policy_issued")
+            .expect("an admin action appends an event");
+        assert_eq!(event.subject, policy.policy_id);
+        assert_eq!(event.data["policy"], json!(policy.policy_id));
+        assert_eq!(event.data["version"], json!(1));
+        assert_eq!(event.data["actor"], json!("adm"));
+        assert_eq!(event.data["key_id"], json!(policy.signature.key_id));
+        // No secret and no payload. The signature's bytes are not in the log, and
+        // neither is the policy body: S2 pulls that, and a copy here would be a
+        // second source of truth for what is in force.
+        assert!(
+            event.data.get("sig").is_none() && event.data.get("deployments").is_none(),
+            "{:?}",
+            event.data
+        );
+        // What was appended is the shape the registry declares.
+        serde_json::from_value::<agent_contracts::events::PolicyIssued>(event.data.clone())
+            .expect("the registered shape");
+
+        // A second issuance is a second line naming the version that landed, which
+        // is what makes the sequence of versions readable rather than only the last.
+        let again = service.handle(
+            "POST",
+            "/policy",
+            Some("t-admin"),
+            &json!({
+                "idempotency_key": "p-2",
+                "deployments": [{"root": root, "state": "draining", "share": 0.0}],
+            }),
+            2_000,
+        );
+        assert_eq!(again.status, 201, "{:?}", again.body);
+        let second = service.take_outbox();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].data["version"], json!(2));
+    }
+
     #[test]
     fn the_auto_incorporate_switch_is_off_by_default_and_turning_it_on_is_audited() {
         let mut service = service();
@@ -2078,10 +2299,23 @@ mod tests {
         );
         assert_eq!(response.status, 200, "{:?}", response.body);
         assert!(service.config.auto_incorporates("lineage_internal"));
-        assert!(
-            service.take_outbox().iter().any(|d| d.kind == "approved"),
-            "the hand-over is itself an event"
-        );
+        // The hand-over is itself an event, and its own kind. It was appended as
+        // `approved`, which is C9's decision on a promotion proposal: it carried no
+        // `proposal`, the field the store indexes `approved` on, so the event was
+        // unfindable by the only index its kind declares — and it sat in the set
+        // `loops::fold_standing` reads for clean human promotions, escaping that
+        // count only because `class_of` reads `scope` and `class` while the class is
+        // in `change_class` here.
+        let drafts = service.take_outbox();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, "auto_incorporate_set");
+        assert_eq!(drafts[0].data["change_class"], json!("lineage_internal"));
+        assert_eq!(drafts[0].data["enabled"], json!(true));
+        assert_eq!(drafts[0].data["actor"], json!("adm"));
+        serde_json::from_value::<agent_contracts::events::AutoIncorporateSet>(
+            drafts[0].data.clone(),
+        )
+        .expect("the registered shape");
 
         // And an approver cannot flip it: it is the decision about decisions.
         assert_eq!(

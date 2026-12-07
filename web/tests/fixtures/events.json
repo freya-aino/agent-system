@@ -1,5 +1,5 @@
 {
-  "cursor": 4,
+  "cursor": 5,
   "ignored": [],
   "lagged": false,
   "lines": [
@@ -92,6 +92,20 @@
     {
       "actor": "system:s1-dev",
       "data": {
+        "actor": "dev-admin",
+        "key_id": "policy-s1-dev",
+        "policy": "sha256:096dcd2e160709ff8c699b414e11ca833d789f64d9821adbf838633da064b3e1",
+        "version": 1
+      },
+      "kind": "policy_issued",
+      "seq": 2,
+      "shard": "pop-1-0",
+      "subject": "sha256:096dcd2e160709ff8c699b414e11ca833d789f64d9821adbf838633da064b3e1",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
         "entry": null,
         "issued_by": "dev-operator",
         "mode": "stop",
@@ -101,7 +115,7 @@
         }
       },
       "kind": "kill_switch",
-      "seq": 2,
+      "seq": 3,
       "shard": "pop-1-0",
       "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "ts": 1700000000000
@@ -119,7 +133,7 @@
         }
       },
       "kind": "kill_switch",
-      "seq": 3,
+      "seq": 4,
       "shard": "pop-1-0",
       "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "ts": 1700000000000

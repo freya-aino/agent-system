@@ -353,6 +353,38 @@ pub enum Decision {
     Reject,
 }
 
+/// `policy_issued`: an admin signed and issued a `DeploymentPolicy` version.
+///
+/// The audit record of an allocation policy, which `web/SPEC.md`'s second act is
+/// about being able to read *afterwards*: which version landed and who signed it.
+/// `key_id` names the signing key; the signature itself and the policy body are not
+/// here, because S2 pulls the policy and a copy in the log would be a second source
+/// of truth for what is in force.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyIssued {
+    pub policy: HashId,
+    pub version: u64,
+    /// The principal id the dispatcher resolved, as `kill_switch.issued_by` is —
+    /// not C9's `human:<id>` form, which is a decider on a proposal.
+    pub actor: String,
+    pub key_id: String,
+}
+
+/// `auto_incorporate_set`: a change class was handed to, or taken back from,
+/// automatic incorporation.
+///
+/// Its own kind because it was being appended as `approved`, whose shape it does
+/// not have: no `proposal`, which is the field the store indexes `approved` on, so
+/// the event was unfindable by the only index its kind declares, and it sat in the
+/// set `fold_standing` reads for clean human promotions one field rename away from
+/// being counted as one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoIncorporateSet {
+    pub change_class: String,
+    pub enabled: bool,
+    pub actor: String,
+}
+
 /// `bundle_published`: appended last, after the closure is in outbound.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BundlePublished {
@@ -616,6 +648,8 @@ mod tests {
             "gate_result",
             "approved",
             "rejected",
+            "policy_issued",
+            "auto_incorporate_set",
             "bundle_published",
             "deployment_verified",
             "deployment_failed",
