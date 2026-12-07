@@ -20,10 +20,58 @@ export function money(value) {
   return value == null ? '—' : `$${Number(value).toFixed(4)}`
 }
 
+/**
+ * A count: tokens, runs, replicates.
+ *
+ * Grouped, because a budget's token dimension runs to eight digits and `20000000`
+ * and `2000000` are one glance apart without separators. Absent rather than `0`
+ * for the same reason every formatter here is: a cap dimension of 0 is unbounded
+ * and has no headroom figure, so a `0` drawn in its place would be a measurement
+ * of something nothing measured.
+ *
+ * @param {number | null | undefined} value
+ */
+export function count(value) {
+  return value == null ? '—' : Number(value).toLocaleString()
+}
+
 export function ms(value) {
   if (value == null) return '—'
   return value >= 1000 ? `${(value / 1000).toFixed(2)}s` : `${Math.round(value)}ms`
 }
+
+/**
+ * A duration a figure *is*, rather than how long ago something happened.
+ *
+ * `ms` is for a latency — a p99 of 1620ms — and renders a budget's wall-clock
+ * ceiling of a day as `86400.00s`, which is accurate and unreadable. A cap and a
+ * rolling window are spans, so they are read in the units a person would say them
+ * in. Absent rather than `0`, like everything else here.
+ *
+ * @param {number | null | undefined} value Milliseconds.
+ */
+export function span(value) {
+  return value == null ? '—' : dwell(0, Number(value))
+}
+
+/**
+ * The four dimensions a `Budget` has, each with the formatter it is read in.
+ *
+ * A budget is a **conjunction and not a weighted sum**: tokens, money, time and run
+ * count are not exchangeable, so `exceeds` passes on any one of them being crossed
+ * (`crates/s1/src/budget.rs`). Both views that draw a cap read this list, so neither
+ * can quietly show three dimensions of four, draw them in a different order from the
+ * other, or render a token count as money.
+ *
+ * `key` is the field name on `Budget` and on `Headroom` — they share it, which is
+ * what lets one loop draw a cap and the headroom under it.
+ */
+export const DIMENSIONS = [
+  { key: 'cost', label: 'cost', render: money },
+  { key: 'tokens', label: 'tokens', render: count },
+  { key: 'wall_ms', label: 'wall', render: span },
+  { key: 'runs', label: 'runs', render: count },
+]
 
 /**
  * A wall-clock reading of an event's `ts`.

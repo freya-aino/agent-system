@@ -171,17 +171,26 @@ export function unitAt(hash, overrides = {}) {
   }
 }
 
-/** The experiment list with one of each state the UI offers a control for. The dev
- * binary's single experiment is queued, so nothing there is resumable. */
+/**
+ * The experiment list with one of each state the UI offers a control for. Both of
+ * the generator's experiments are `queued`, so nothing there is resumable and the
+ * pause and resume controls could not both be on screen at once.
+ *
+ * **Only `state` and `detail` are changed.** Each experiment keeps its own shard,
+ * because Safety derives what is in flight inside an experiment's scope from the
+ * shard that experiment owns, and two experiments rewritten onto one shard would
+ * make the scope's depth and the node's depth the same number — a fixture that
+ * cannot tell a correct derivation from a wrong one.
+ */
 export function experimentsInEveryState() {
   const golden = fixture('experiments')
-  const template = golden.experiments[0]
-  if (!template) return golden
+  const [first, second] = golden.experiments
+  if (!first) return golden
   return {
     ...golden,
     experiments: [
-      { ...template, id: 'exp-000001', state: 'running' },
-      { ...template, id: 'exp-000002', state: 'paused', detail: 'held by an operator' },
+      { ...first, state: 'running' },
+      ...(second ? [{ ...second, state: 'paused', detail: 'held by an operator' }] : []),
     ],
   }
 }
@@ -379,14 +388,88 @@ export async function mockS1(page, options = {}) {
   await page.route('**/policy/auto-incorporate', (route) =>
     route.fulfill(json({ change_class: 'cohort_admission', enabled: true })),
   )
+  // `engage_kill_switch`'s own shape: the engagement, the revocation entry — which
+  // only a bundle scope produces — and how it is delivered. This answered
+  // `{id: 'ks-b'}`, which no handler sends, so a view reading the engagement back
+  // was tested against a body the service does not serve. Composed out of the
+  // golden fixture rather than written, so the engagement cannot drift from it.
   await page.route('**/killswitch', async (route) => {
     if (route.request().method() === 'GET') return route.fallback()
-    await route.fulfill(json({ id: 'ks-b' }))
+    const engaged = fixture('killswitch').live[0]
+    await route.fulfill(
+      json(
+        options.engaged ?? {
+          engagement: engaged,
+          revocation: engaged.entry == null ? null : { bundle: { id: engaged.scope.bundle } },
+          delivery: 'picked up from the revocation feed S2 already pulls',
+        },
+      ),
+    )
   })
-  await page.route('**/killswitch/*', (route) => route.fulfill(json({ ok: true })))
-  await page.route('**/experiments/*/pause', (route) => route.fulfill(json({ ok: true })))
-  await page.route('**/experiments/*/resume', (route) => route.fulfill(json({ ok: true })))
-  await page.route('**/experiments/*/cancel', (route) => route.fulfill(json({ ok: true })))
+  // Releasing answers the engagement it released, with `released_by` and
+  // `released_at` set — `KillSwitches::release`'s own return.
+  await page.route('**/killswitch/*', (route) =>
+    route.fulfill(
+      json(
+        options.released ?? {
+          ...fixture('killswitch').live[0],
+          released_by: 'dev-admin',
+          released_at: 1700000009000,
+        },
+      ),
+    ),
+  )
+  // `submit_experiment`: the experiment, plus `queued` naming the jobs it enqueued.
+  // `not_queued` is absent here and is the half-success a test composes for itself,
+  // because the ordinary answer is that the work was queued.
+  await page.route('**/experiments', async (route) => {
+    if (route.request().method() === 'GET') return route.fallback()
+    const template = fixture('experiments').experiments[0]
+    await route.fulfill(
+      json(
+        options.submitted ?? {
+          ...template,
+          id: 'exp-000009',
+          state: 'queued',
+          queued: ['job-000001', 'job-000002', 'job-000003'],
+        },
+      ),
+    )
+  })
+  // `set_budget` answers the `BudgetAccount` it opened — the stored account, not
+  // the `AccountView` the read serves, so the eight fields it carries are the eight
+  // the ledger holds.
+  await page.route('**/budgets/*', async (route) => {
+    if (route.request().method() === 'GET') return route.fallback()
+    const account = fixture('budgets').accounts[0]
+    await route.fulfill(
+      json(
+        options.budgetSet ?? {
+          id: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-1)),
+          scope: account.scope,
+          subject: account.subject,
+          cap: account.cap,
+          soft_cap: account.soft_cap,
+          parent: account.parent,
+          state: account.state,
+          window_ms: account.window.window_ms,
+        },
+      ),
+    )
+  })
+  // The three state moves on a running experiment, each answering the experiment
+  // the service moved.
+  for (const move of ['pause', 'resume', 'cancel']) {
+    await page.route(`**/experiments/*/${move}`, (route) =>
+      route.fulfill(
+        json({
+          ...fixture('experiments').experiments[0],
+          id: decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2)),
+          state: move === 'pause' ? 'paused' : move === 'resume' ? 'running' : 'killed',
+        }),
+      ),
+    )
+  }
 
   // The feed: one body of events, then a connection that stays open and says
   // nothing. A quiet feed is a state the header has to be able to show.
