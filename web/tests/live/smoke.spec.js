@@ -182,7 +182,7 @@ test.fixme(
     // deterministic fake and still proposes nothing, because
     // `agent_optimizer::proposal::check` requires a candidate that clears the
     // floor, sits on the front, is no worse than the incumbent and has been stable
-    // for 3 generations across 3 swarm variations. Fourteen generations of the fake
+    // for 3 generations across 3 swarm variations. Sixty generations of the fake
     // produced no candidate that is all four, so `GET /promotions` answers
     // `{"pending": []}` and there is no Approve button to click.
     //

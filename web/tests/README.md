@@ -151,7 +151,7 @@ goes wrong.
 - **Approving a promotion.** The seeded loop proposes nothing:
   `agent_optimizer::proposal::check` wants a candidate that clears the floor, sits
   on the front, is no worse than the incumbent and has been stable for three
-  generations across three swarm variations, and fourteen generations of the
+  generations across three swarm variations, and sixty generations of the
   deterministic fake produced none. So the queue is empty and there is no Approve
   button. The refusal *rule* is covered by the kill-switch test; what is uncovered
   is the four-eyes path specifically.
