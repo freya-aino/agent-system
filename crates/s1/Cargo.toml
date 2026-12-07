@@ -57,6 +57,10 @@ proptest.workspace = true
 # The store-backed log seam's tests write a real log to a real directory, which is
 # the only way to show it outlives the process that wrote it.
 tempfile.workspace = true
+# The compose config names content-addressed hashes out of the seed set. The test
+# re-derives them from `seeds/` rather than trusting the file, because a hash that
+# has gone stale still parses.
+agent-seeds.workspace = true
 
 [[bin]]
 name = "agent-s1"

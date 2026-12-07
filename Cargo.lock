@@ -181,6 +181,7 @@ dependencies = [
  "agent-router",
  "agent-runtime",
  "agent-s2",
+ "agent-seeds",
  "agent-store",
  "agent-swarm",
  "agent-testkit",

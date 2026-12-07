@@ -472,6 +472,51 @@ fn the_compose_configs_validate() {
         "one S2 instance may push"
     );
 
+    // The stack searches, and the hashes it searches over are re-derived from the
+    // seed set rather than read back out of the file. A content-addressed hash that
+    // has gone stale still parses and still validates — it simply names an object
+    // nothing holds, and the service then fails a generation later with "not
+    // present in this zone". The one way to catch that here is to compute what the
+    // committed set says these should be.
+    let search = config.search.as_ref().expect("the compose stack searches");
+    let seeds_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("seeds");
+    let loaded = agent_seeds::format::load(&seeds_root).expect("the seed set loads");
+    let roles = agent_seeds::recipe::roles(&loaded).expect("it sorts into roles");
+    assert_eq!(
+        search.swarm, roles.swarms,
+        "the Swarms this stack evaluates in are the set's, in the set's order"
+    );
+    assert_eq!(search.seeds, roles.seeds, "and so is where it starts");
+    assert_eq!(search.evaluation, roles.evaluation);
+    assert_eq!(search.price_table, roles.price_table);
+    assert_eq!(
+        search.gate_policy, roles.gate_policy,
+        "S1 fetches the gate policy at start-up and falls back to a *different* \
+         hash when it cannot, which does not postpone promotion but disables it"
+    );
+    assert!(
+        search.archive.is_some(),
+        "an archive, or the stack runs a search whose coverage nothing records"
+    );
+
+    // And a connection the seeds' model can actually dispatch to. Without one every
+    // run is an infra failure, every record measures nothing, and the loop spends
+    // its whole budget producing candidates no cell will take — which is a stack
+    // that looks healthy and evolves nothing.
+    assert!(
+        config
+            .connections
+            .iter()
+            .any(|c| c.name == "default" && c.base_url.starts_with("inproc://")),
+        "the stack names an in-process provider, so a generation reaches no \
+         network and spends nothing"
+    );
+
     let s2 = std::fs::read_to_string(root.join("s2.toml")).expect("s2.toml is shipped");
     let deployment = agent_s2::config::Config::from_toml(&s2).expect("s2.toml validates");
     assert_eq!(deployment.instance, "s2-compose");

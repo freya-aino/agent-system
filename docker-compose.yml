@@ -18,7 +18,20 @@
 # Host ports are offset by 50000 (Postgres 55432, Garage 59000, Qdrant 56333) so the
 # stack coexists with whatever else is running on a development machine.
 #
-#   docker compose up -d
+#   docker compose up -d       # the whole stack, UI included
+#
+# That is the whole of it. The image builds the SPA itself (Dockerfile's `web`
+# stage), `s1-init` imports the committed seed set before S1 starts, and the config
+# names a population and an in-process provider — so the stack comes up with the
+# management interface on **http://127.0.0.1:58080**, a search running, and the
+# archive filling as generations land. Nothing reaches the network and nothing is
+# spent: the only connection is `inproc://fake`.
+#
+# The dev tokens the binary prints are the usual four literals; `dev-viewer-token`
+# is enough to read every view.
+#
+# Only for the store's own integration tests:
+#
 #   sh garage-init.sh          # layout, bucket and the dev access key
 #   cargo test -p agent-store --features postgres,s3 -- --ignored --test-threads=1
 #
@@ -69,11 +82,26 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
 
+  # The seed import, which has to happen before S1 starts and exactly once.
+  #
+  # Without it S1 comes up over an empty store and fails at the first dereference
+  # with "object ... is not present in this zone", because `[search]` names objects
+  # the set carries. It is the same image and the same `agent-seeds` the host uses;
+  # it writes into the shared `state` volume and exits, and `s1` waits for it to
+  # finish rather than merely to start. Idempotent: the set's id is the hash of its
+  # content, so a second `up` puts nothing and says so.
+  s1-init:
+    build:
+      context: .
+    command: ["sh", "-c", "agent-seeds verify /srv/seeds && agent-seeds import /srv/seeds /srv/state"]
+    volumes:
+      - state:/srv/state
+    restart: "no"
+
   # S1: the API, the shard writer and the management UI. It runs the config in
   # `deploy/compose/s1.toml` — disk plus the in-process queue and index, which is
-  # what this build's binary can bind. Note that S1 keeps **no durable state at
-  # all** today: it writes no event log and runs no jobs, so a restart of this
-  # service starts empty (docs/roadmap.md, "State").
+  # what this build's binary can bind — over the store `s1-init` seeded, so the
+  # stack comes up with a population and the archive fills as generations run.
   s1:
     build:
       context: .
@@ -92,18 +120,26 @@ services:
       - "58080:8080"
     volumes:
       - ./deploy/compose:/srv/config:ro
-      # The built SPA, if it has been built. `web/dist` is gitignored and absent on
-      # a fresh clone, in which case Docker creates an empty directory here and S1
-      # serves the page that says how to build it rather than a blank 404. Run
-      # `cd web && npm install && npm run build` first to get the real UI.
-      - ./web/dist:/srv/web:ro
+      # The SPA is built into the image (see Dockerfile's `web` stage) rather than
+      # mounted from the host. It used to be mounted from `web/dist`, which is
+      # gitignored and absent on a fresh clone — so Docker created an empty
+      # directory and the stack came up serving the page that explains how to build
+      # the page.
       - registry:/srv/registry
+      - state:/srv/state
     depends_on:
       postgres:
         condition: service_healthy
       garage:
         condition: service_healthy
+      # Completed, not started: the import must have finished writing before the
+      # first dereference, and a race here fails a generation later where the cause
+      # is hard to read.
+      s1-init:
+        condition: service_completed_successfully
     healthcheck:
+      # The route, not the binary: `--help` proves the image is intact and nothing
+      # about whether this node is answering.
       test: ["CMD-SHELL", "agent-s1 --help >/dev/null 2>&1 || exit 1"]
       interval: 5s
       timeout: 3s
@@ -132,6 +168,7 @@ services:
 
 volumes:
   registry:
+  state:
   postgres-data:
   garage-meta:
   garage-data:

@@ -19,13 +19,21 @@ bind = "0.0.0.0:8080"
 # those backends this file changes to use them — until then it would be a config
 # asking for a database while the process kept its state in memory, which the binary
 # now refuses rather than doing quietly.
+# The data directory `s1-init` seeded, and its two halves.
+#
+# `[store].root` is the data directory's `store/`, not the data directory itself:
+# one disk backend serves objects under `<root>/objects/` and logs under
+# `<root>/log/`, and the import opens two of them — the same layout
+# `agent-s1 --dev` uses. Pointing `root` at the data directory instead finds an
+# empty store, starts cleanly, and fails a generation later with "not present in
+# this zone", which is a long way from the cause.
 [store]
 backend = "disk"
-root = "/srv/registry/objects"
+root = "/srv/state/store"
 
 [control]
 backend = "disk"
-dsn = "/srv/registry/control.db"
+dsn = "/srv/state/log"
 
 [queue]
 backend = "in_db"
@@ -46,3 +54,55 @@ mode = "static_tokens"
 # instance may push, which is the right default.
 [auth.instance_keys]
 s2-compose = "compose-instance-secret"
+
+# ——— the population this stack searches ———
+#
+# Derived from the committed seed set, not written by hand: every hash below is
+# content-addressed, so `the_compose_configs_validate` re-derives them from
+# `seeds/` and fails if this file drifts from the set it claims to search.
+#
+# `agent-seeds recipe seeds <data-dir> <web-root>` prints this block, and
+# `deploy/dev/seeded-s1.sh` is the same thing outside Docker.
+
+[[connections]]
+name = "default"
+base_url = "inproc://fake"
+protocol = "fake"
+models = ["gpt-4o-2024-08-06"]
+
+[search]
+population = "pop-1"
+# The Swarms that *are* the evaluation environment. Three, because a promotion
+# needs evidence from three variations of it.
+swarm = [
+  "sha256:6cca8255dec5fe5cd0eaf68a25595672fc4dda4ca852861f0950c6fa4ad4fd29",
+  "sha256:79e5ae55961c1aa058cd2312cb542906eac4d564afb37bd4d501644fa31615d2",
+  "sha256:8c4d251cdbe8565e7e00c21b8af2b190a78f7310085ad9659911885697d262dc",
+]
+evaluation = "sha256:823444b6c329d0ef26b920e5e345ba6c6ce4fa6bfb906fb68bb7dcd37f5a105b"
+price_table = "sha256:84059876e4ced9c1313474154d4d915db89986cc9290b40f4a28e2a2fc288659"
+# C9's default policy, shipped as an object by this seed set. S1 fetches it at
+# start-up; a hash nothing holds leaves the service running under a *different*
+# policy and refusing every proposal that names this one.
+gate_policy = "sha256:ba891a803db88050398db02516cd222d60987668de29748a4cd237baa4a2e5c2"
+# A PLACEHOLDER, and deliberately the recognisable one. Nothing dereferences
+# `config_ref`; the settings a generation runs under are built in Rust from
+# `offspring`, `budget_cost` and `gate_policy` plus `OptimizerSettings::default()`.
+# Minting an object to fill this field would record a provenance that looks
+# checkable and is not. See `crates/seeds/src/recipe.rs`.
+config_ref = "sha256:0404040404040404040404040404040404040404040404040404040404040404"
+# Where the population starts. The log's own `committed` events take over from the
+# first generation.
+seeds = [
+  "sha256:c1dd88b35c99d872841572e7d4620198866ccd911ea0c2e0d81743601395913f",
+  "sha256:2f4ab579d7e786c4bb7881ff50764880ed178d1be1122b3a63b181ed16b297d9",
+  "sha256:49051e5412412eb233bd9c14145cb57be972dc0412c713a58d7e16adac8e745b",
+]
+offspring = 4
+budget_cost = 5
+interval_ms = 1000
+
+# An archive with no `spec` means C5's own `default_spec` for the population's
+# level, whose id is still the hash of its content. The island count is not here:
+# C5 assigns one per seed lineage.
+[search.archive]

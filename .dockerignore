@@ -1,0 +1,13 @@
+# The build context is the whole workspace, so everything that is an output rather
+# than a source is excluded here. `target/` alone is tens of gigabytes on a
+# development machine, and sending it to the daemon costs that on every build.
+target/
+web/node_modules/
+web/dist/
+web/playwright-report/
+web/test-results/
+.git/
+.impeccable/
+.claude/
+.devenv/
+.direnv/
