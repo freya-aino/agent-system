@@ -8,8 +8,16 @@
 // the UI directly.
 //
 // Every body is a golden fixture generated from Rust (`tests/fixtures/*.json`), so
-// the shapes here cannot drift from the shapes S1 serves. Nothing in this file
-// invents a field.
+// the shapes here cannot drift from the shapes S1 serves.
+//
+// Two bodies are composed from the Rust *types* instead, and they are the only two:
+// `/lineages/{root}` and `/units/{hash}` are served by the HTTP layer out of C4,
+// not by `Service::handle`, which is the entry the golden generator drives. A golden
+// file for either needs the binary up against a store holding objects and genealogy
+// edges, which is the same thing the `@live` tier is waiting on. Until then
+// `lineageOf` and `unitAt` are hand-written against `LineageEdge` and
+// `agent_contracts::unit::Unit`, and they are the one place to delete when that
+// exists.
 import { readFileSync } from 'node:fs'
 
 /** The four dev tokens are literals, not secrets (`crates/s1/src/bin/s1.rs`). */
@@ -76,6 +84,90 @@ export function promotionsWithGates() {
         blocked_by: [],
       },
     ],
+  }
+}
+
+/**
+ * One promotion, whole, under the id that was asked for.
+ *
+ * `promotion.json` is golden: a proposal put on the queue through `Promotions`'
+ * own API and then read over HTTP, so every field is the service's. The one thing
+ * substituted here is `proposal`, which has to echo the id in the URL — the detail
+ * view compares the two and refuses to draw one proposal's gates under another's
+ * hash, which is the misreading the whole route exists to prevent.
+ */
+export function promotionDetail(id, overrides = {}) {
+  return { ...fixture('promotion'), proposal: id, ...overrides }
+}
+
+/**
+ * A genealogy, composed.
+ *
+ * There is no golden file for this one and there cannot be yet: `/lineages/{root}`
+ * and `/units/{hash}` are served by the HTTP layer out of C4, not by
+ * `Service::handle`, which is the entry `crates/s1/tests/web_fixtures.rs` drives.
+ * A golden file would need the binary up against a store holding objects and edges.
+ * The shapes are `LineageEdge` (`crates/store/src/graph.rs`) and the body
+ * `lineage_of` builds (`crates/s1/src/bin/s1.rs`); nothing else is invented.
+ *
+ * `index: 0` is the lineage parent and a higher index is a recombination parent,
+ * which is genealogy and not lineage. Both are here because the view draws them
+ * differently.
+ */
+export function lineageOf(root, overrides = {}) {
+  const other = 'sha256:0707070707070707070707070707070707070707070707070707070707070707'
+  const seed = 'sha256:0303030303030303030303030303030303030303030303030303030303030303'
+  const parent = 'sha256:0404040404040404040404040404040404040404040404040404040404040404'
+  const child = 'sha256:0808080808080808080808080808080808080808080808080808080808080808'
+  const provenance = 'sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
+  return {
+    unit: root,
+    lineage_root: seed,
+    ancestors: [
+      { child: root, parent, index: 0, provenance, hop: 1 },
+      { child: root, parent: other, index: 1, provenance, hop: 1 },
+      { child: parent, parent: seed, index: 0, provenance, hop: 2 },
+    ],
+    children: [{ child, parent: root, index: 0, provenance, hop: 1 }],
+    ...overrides,
+  }
+}
+
+/**
+ * One Unit, composed from `agent_contracts::unit::Unit` for the same reason
+ * `lineageOf` is. `hash` is filled in from the address, which is what `unit_of`
+ * does — an object's identity is not a field inside it.
+ */
+export function unitAt(hash, overrides = {}) {
+  const schema = 'sha256:00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff'
+  const member = 'sha256:0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b'
+  const metric = 'sha256:0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c'
+  return {
+    kind: 'unit',
+    object: {
+      level: 2,
+      kind: 'agent',
+      role: 'subject',
+      functions: [
+        {
+          name: 'answer',
+          description: 'one turn, one answer',
+          input: schema,
+          output: schema,
+          completion: 'output',
+          scope: 'invocation',
+        },
+      ],
+      members: { subject: member },
+      interface: { inputs: [{ name: 'prompt', schema }], outputs: [{ name: 'answer', schema }] },
+      memory: { kind: 'none' },
+      policy: { max_tokens: 4096, max_cost: 0.02 },
+      metrics: [metric],
+      labels: ['seeded'],
+      hash,
+      ...(overrides.object ?? {}),
+    },
+    ...(({ object, ...rest }) => rest)(overrides),
   }
 }
 
@@ -181,12 +273,55 @@ export async function mockS1(page, options = {}) {
     })
   }
 
+  // The three per-subject reads. Each one answers *for the id in the URL*, because
+  // all three views compare the body against the address they asked for and refuse
+  // to draw one subject's answer under another's hash. A fixed body would make that
+  // comparison untestable and the views permanently blank.
+  //
+  // `**/promotions` above has no wildcard, so it does not match these; the approve
+  // and reject routes below carry a further segment, which `*` does not cross.
+  /** The id in the path, `n` segments from the end. */
+  const subject = (url, from = 1) =>
+    decodeURIComponent(new URL(url).pathname.split('/').at(-from))
+  await page.route('**/promotions/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const id = subject(route.request().url())
+    await route.fulfill(json(promotionDetail(id, options.promotion ?? {})))
+  })
+  await page.route('**/me', (route) =>
+    route.fulfill(json(options.me ?? { id: 'dev-operator', role: 'operator', actions: [] })),
+  )
+  await page.route('**/lineages/*', async (route) => {
+    const root = subject(route.request().url())
+    await route.fulfill(json(lineageOf(root, options.lineage ?? {})))
+  })
+  await page.route('**/units/*', async (route) => {
+    const hash = subject(route.request().url())
+    await route.fulfill(json(unitAt(hash, options.unit ?? {})))
+  })
+
   // Mutations that succeed, so a test about a refusal is the only test that sees
   // one. Each answer is the shape the matching handler returns.
+  // The shape `decide_promotion` answers with: the decision it recorded, whether a
+  // build was asked for, and what is still missing when one was not. An approval
+  // that silently did nothing would be the worst of both.
   await page.route('**/promotions/*/approve', (route) =>
-    route.fulfill(json({ build_requested: true, blocked_by: [] })),
+    route.fulfill(
+      json(
+        options.approved ?? {
+          proposal: subject(route.request().url(), 2),
+          decision: 'approved',
+          build_requested: true,
+          blocked_by: [],
+        },
+      ),
+    ),
   )
-  await page.route('**/promotions/*/reject', (route) => route.fulfill(json({ ok: true })))
+  await page.route('**/promotions/*/reject', (route) =>
+    route.fulfill(
+      json(options.rejected ?? { decision: 'rejected', build_requested: false, blocked_by: [] }),
+    ),
+  )
   await page.route('**/policy', async (route) => {
     if (route.request().method() === 'GET') return route.fallback()
     await route.fulfill(

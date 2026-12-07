@@ -99,5 +99,5 @@ test('the promotion queue distinguishes an empty queue from a stopped search', a
   await openView(page, 'promotions')
   await openFeed(page)
 
-  await expect(page.getByText(/Nothing is waiting\. The search keeps running regardless\./)).toBeVisible()
+  await expect(page.getByText(/Nothing is waiting\. The search keeps running regardless/)).toBeVisible()
 })

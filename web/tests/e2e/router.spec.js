@@ -31,10 +31,10 @@ test('a deep link to a parameterised route reaches that route and not a lookalik
 }) => {
   await mockS1(page, { token: TOKENS.admin })
   await page.goto('/#/promotions/sha256:0505')
-  // The route matched. There is no promotion-detail view yet, and saying that is
-  // the whole point: the previous shell showed Archive, which is a page.
-  await expect(page.locator('main h1')).toHaveText('Not built yet')
-  await expect(page.locator('main')).toContainText('#/promotions/sha256:0505')
+  // The route matched and the view that answers it is written now, so what this
+  // pins is that the parameter reached it: the heading is the promotion's, not
+  // Archive's and not the queue's.
+  await expect(page.locator('main h1')).toHaveText('Promotion')
   // And the rail still knows which section this is, because `promotion` belongs to
   // Promotions.
   await expect(rail(page).getByRole('link', { name: 'Promotions', exact: true })).toHaveAttribute(
@@ -45,10 +45,12 @@ test('a deep link to a parameterised route reaches that route and not a lookalik
 
 test('a lineage and a unit are routes, not a silent landing on Archive', async ({ page }) => {
   await mockS1(page, { token: TOKENS.admin })
-  for (const path of ['/#/lineages/sha256:0909', '/#/units/sha256:0101']) {
+  for (const [path, heading] of [
+    ['/#/lineages/sha256:0909', 'Lineage'],
+    ['/#/units/sha256:0101', 'Unit'],
+  ]) {
     await page.goto(path)
-    await expect(page.locator('main h1')).toHaveText('Not built yet')
-    await expect(page.locator('main h1')).not.toHaveText('Archive')
+    await expect(page.locator('main h1')).toHaveText(heading)
   }
 })
 

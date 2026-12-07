@@ -6,7 +6,11 @@
 // key minted per *call* satisfies the schema and defeats the mechanism, because the
 // service has no way to tell a retry from a second decision.
 import { expect, test } from '@playwright/test'
-import { mockS1, openView } from '../support/s1.js'
+import { fixture, mockS1, openView } from '../support/s1.js'
+
+// The two decisions are on the promotion's own page, which is where the evidence
+// they require is served.
+const PROMOTION = `/promotions/${fixture('promotion').proposal}`
 
 /** Record the bodies of every mutation sent to `pattern`. */
 async function record(page, pattern, { method = 'POST', delay = 0 } = {}) {
@@ -30,7 +34,7 @@ async function record(page, pattern, { method = 'POST', delay = 0 } = {}) {
 
 test('every mutation carries an idempotency key', async ({ page }) => {
   await mockS1(page)
-  await openView(page, 'promotions')
+  await openView(page, PROMOTION)
   const approvals = await record(page, '**/promotions/*/approve')
 
   await page.getByRole('button', { name: 'Approve', exact: true }).first().click()
@@ -40,7 +44,7 @@ test('every mutation carries an idempotency key', async ({ page }) => {
 
 test('a different intent carries a different key', async ({ page }) => {
   await mockS1(page)
-  await openView(page, 'promotions')
+  await openView(page, PROMOTION)
   const approvals = await record(page, '**/promotions/*/approve')
   const rejections = await record(page, '**/promotions/*/reject')
 

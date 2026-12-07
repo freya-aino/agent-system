@@ -41,6 +41,9 @@ on purpose, and a running system produces almost none of them on demand.
 | `projection.spec.js` | Rule 4. Every panel says it is a fold of the log and when it was read; every bounded window says it is a window. |
 | `router.spec.js` | The URL is the saved query. A parameterised route reaches its own route and not a lookalike, a pasted query survives, an unmatched path says the link is bad, and back works. |
 | `overview.spec.js` | The landing view. No mutation leaves it, every tile deep-links, one `/deployments` fetch feeds three panels, and an empty read is absent with a reason rather than a zero. |
+| `promotion-detail.spec.js` | The first of the four acts. Live and inbound evidence apart, each statistic with its `n`, a thin `n` marked in a channel that is not hue, `blocked_by` as the service worded it, who proposed it — and the proposer's own Approve still live and still sent. |
+| `lineage.spec.js` | Rule 7 upward and downward. The lineage parent is not drawn like a recombination parent, the depth-1 read says it is depth 1, and a childless Unit is absent rather than zero. |
+| `unit.spec.js` | Rule 2. No payload view for any role including admin, said rather than omitted, and every hash on the page links on. |
 
 Fixtures in `fixtures/*.json` are **golden**: a Rust test generates them from the
 service's own types and overwrites them. Any file still carrying a `_note` is a
@@ -58,13 +61,22 @@ below), so the promotion queue is empty there too.
 A test that records a rule the UI cannot satisfy yet is marked `test.fixme` with one
 line naming what is missing. A failing expectation recorded is worth more than a test
 quietly not written. As of this writing that is: the `code`, status and `needs` of a
-refused **mutation** (`Refusal.svelte` renders all three; no view passes a mutation's
-error to it yet), a retry on a retryable mutation, and the "a fold of the log, as of
-…" line on the six views still reading through `Fetch.svelte` — the only place that
-knows when a load returned, and it does not pass the moment to its slot. Archive and
-Overview read through `stores/resource.js` and `components/Panel.svelte` instead, and
-are held to that line as passing tests rather than recorded ones; the port off
-`Fetch.svelte` is what the rest are waiting on.
+refused **mutation**, and a retry on a retryable one, for every control except
+approve and reject — `PromotionDetail.svelte` hands its mutation's error to
+`Refusal.svelte` and offers the retry where the service said `retryable`, which is
+why those four rows are tests now; the rest still print `error.message`. And the "a
+fold of the log, as of …" line on the views still reading through `Fetch.svelte` —
+the only place that knows when a load returned, and it does not pass the moment to
+its slot. Archive, Overview, Promotions and the three per-subject views read through
+`stores/resource.js` instead, and are held to that line as passing tests rather than
+recorded ones; the port off `Fetch.svelte` is what the rest are waiting on.
+
+Two reads have no golden file and cannot have one yet: `/lineages/{root}` and
+`/units/{hash}` are served by the HTTP layer out of C4 rather than by
+`Service::handle`, which is the entry the generator drives, so a golden body needs
+the binary up against a store holding objects and genealogy edges — the same thing
+the `@live` tier is waiting on. `support/s1.js` composes those two from the Rust
+types, in one place, and says so.
 
 ## The live tier, and what it can actually assert
 
