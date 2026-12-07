@@ -125,7 +125,7 @@ explains it.
 | **Experiments** | What is running, what is queued, what did it cost — and start one | operator | `/experiments`, `/jobs` | submit, pause, resume, cancel |
 | **Budgets** | Where is the money going, and what caps are in force? | operator | `/budgets` | set budget |
 | **Safety** | What is stopped, by whom, and what is drifting? | operator, admin | `/killswitch`, `/healthz` | engage (full scope picker), release |
-| **Audit** | What happened; what happened to *this*; who decided? | all | `/events` + the live feed | none |
+| **Audit** | What happened; what happened to *this*; who decided? | all | `/events` (the window) + `/events/history` (the log) + the live feed | none |
 | **Lineage & Unit** | Where did this come from, what came of it, and what *is* it? | viewer | `/lineages/{root}`, `/units/{hash}` | none |
 
 ### The Served surface view is withdrawn
@@ -168,11 +168,19 @@ Not a sidebar strip. Three placements:
 1. **A header indicator** — connected / reconnecting, the current cursor, and
    `lagged`. The one always-visible artefact, because "am I seeing events at all" is
    the only question a strip answered usefully.
-2. **A tail drawer**, openable from any view and pre-filtered to that view's
-   subjects. This is the "why did the number just change" affordance.
-3. **Audit**, full width, as a query over the real grammar: `kind`, `subject`,
+2. **Audit**, full width, as a query over the real grammar: `kind`, `subject`,
    `actor`, `experiment`, `seq=from..to`, `ts=from..to`, and repeated
-   `data=<path>:<op>:<value>`.
+   `data=<path>:<op>:<value>` — over two sources that serve one row shape: the live
+   window, which says it is `feed::WINDOW = 1000` events, and `/events/history`,
+   which carries the shard's log `head` and is the evidence that it is not a window.
+
+**The tail drawer was built and then withdrawn** (2026-12-07). It was twelve lines
+of a thousand, openable from the indicator, and it answered "why did the number just
+change" only for a reader who already knew which number. Audit answers that question
+with the filter in the URL, so the drawer's cost — a fifth of a dense screen, a
+second place the lines are rendered, and a second thing to keep honest about `lagged`
+— bought a weaker version of a surface that now exists. The indicator stays, and it
+is a link to Audit.
 
 The feed is also the **invalidation signal**: a view declares an interest set of
 kinds, and an arriving event of that kind refetches it. That gives "nothing is

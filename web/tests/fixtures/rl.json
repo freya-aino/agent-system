@@ -1,0 +1,8 @@
+{
+  "as_of": 1700000009000,
+  "checkpoint": null,
+  "checkpoint_absent": "this shard's log names no `rl_policy_checkpoint`: nothing has trained a policy here, which is why a campaign naming `rl` is refused rather than run under a uniform one",
+  "restored": false,
+  "restored_absent": "this node restored no trained policy: `rl::restore` has no caller in the binary, so a campaign naming `rl` is refused at start-up rather than run under a uniform policy",
+  "shard": "pop-1-0"
+}

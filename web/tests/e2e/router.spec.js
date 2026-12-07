@@ -66,26 +66,36 @@ test('an unmatched path says the link is bad and offers the way back', async ({ 
 
 test('a query survives the route it was pasted with', async ({ page }) => {
   // `#/audit?kind=approved&ts=1700000000000..1700000009000` is the whole of the
-  // saved-query feature. Audit has no view yet, so what this pins is that the
-  // parameters reached the view rather than being dropped on the way.
+  // saved-query feature: what this pins is that the parameters reached the view
+  // rather than being dropped on the way. Audit answers the route now and shows the
+  // query it is filtering under, which is the artefact an operator pastes.
   await mockS1(page, { token: TOKENS.admin })
   await page.goto('/#/audit?kind=approved&ts=1700000000000..1700000009000')
   await expect(page.locator('main')).toContainText('kind=approved')
   await expect(page.locator('main')).toContainText('ts=1700000000000..1700000009000')
 })
 
-test('a rail entry with no view is listed and says so rather than being hidden', async ({
+test('every rail entry leads to the view it names, and none is marked unbuilt', async ({
   page,
 }) => {
+  // Campaigns and Audit were in the inventory, listed in the rail and marked as
+  // having no view — listed rather than hidden, because a rail that omitted them
+  // would make "there is no audit view" indistinguishable from "I cannot find the
+  // audit view". Both are built now, so nothing in the rail carries the marker and
+  // every entry is a link that answers its own question. The mechanism stays: it
+  // reads the view table, so the next inventory entry to be listed before it is
+  // written is marked without anything being added here.
   await mockS1(page, { token: TOKENS.admin })
   await page.goto('/')
-  // In the inventory (`SPEC.md`) and not written. Listing it is the honest state: a
-  // rail that omitted it would make "there is no audit view" indistinguishable from
-  // "I cannot find the audit view".
+  await expect(rail(page).locator('a.unbuilt')).toHaveCount(0)
   const campaigns = rail(page).getByRole('link', { name: 'Campaigns', exact: true })
   await expect(campaigns).toHaveAttribute('href', '#/campaigns')
   await campaigns.click()
-  await expect(page.locator('main h1')).toHaveText('Not built yet')
+  await expect(page.locator('main h1')).toHaveText('Campaigns')
+  const audit = rail(page).getByRole('link', { name: 'Audit', exact: true })
+  await expect(audit).toHaveAttribute('href', '#/audit')
+  await audit.click()
+  await expect(page.locator('main h1')).toHaveText('Audit')
 })
 
 test('back and forward work, because a route is a hash and nothing else', async ({ page }) => {

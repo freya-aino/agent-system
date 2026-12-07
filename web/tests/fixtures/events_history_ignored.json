@@ -1,0 +1,450 @@
+{
+  "as_of": 1700000009000,
+  "cursor": "15",
+  "head": 16,
+  "ignored": [
+    "since"
+  ],
+  "limit": 100,
+  "lines": [
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "class": "front_facing",
+        "descriptor_region": "r-1",
+        "distribution": {
+          "bootstrap_ci": {
+            "hi": 0.84,
+            "level": 0.95,
+            "lo": 0.7999999999999999
+          },
+          "effective_n": 120,
+          "max": 0.9199999999999999,
+          "mean": 0.82,
+          "min": 0.72,
+          "n": 120,
+          "quantiles": {
+            "p05": 0.82,
+            "p25": 0.82,
+            "p50": 0.82,
+            "p75": 0.82,
+            "p95": 0.82,
+            "p99": 0.82
+          },
+          "seeds": [],
+          "tasks": [],
+          "variance": 0.01
+        },
+        "member": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+        "metric": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "n": 120,
+        "tasks_seen": 120,
+        "window": {
+          "from_seq": 0,
+          "to_seq": 120
+        }
+      },
+      "kind": "experiment_outcome",
+      "seq": 0,
+      "shard": "pop-1-0",
+      "subject": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "class": "internal_eval",
+        "descriptor_region": "r-1",
+        "distribution": {
+          "bootstrap_ci": {
+            "hi": 0.93,
+            "level": 0.95,
+            "lo": 0.89
+          },
+          "effective_n": 40,
+          "max": 1.01,
+          "mean": 0.91,
+          "min": 0.81,
+          "n": 40,
+          "quantiles": {
+            "p05": 0.91,
+            "p25": 0.91,
+            "p50": 0.91,
+            "p75": 0.91,
+            "p95": 0.91,
+            "p99": 0.91
+          },
+          "seeds": [],
+          "tasks": [],
+          "variance": 0.01
+        },
+        "member": "sha256:0202020202020202020202020202020202020202020202020202020202020202",
+        "metric": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "n": 40,
+        "tasks_seen": 40,
+        "window": {
+          "from_seq": 0,
+          "to_seq": 40
+        }
+      },
+      "kind": "experiment_outcome",
+      "seq": 1,
+      "shard": "pop-1-0",
+      "subject": "sha256:0202020202020202020202020202020202020202020202020202020202020202",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "entry": null,
+        "issued_by": "dev-operator",
+        "mode": "stop",
+        "reason_code": "a provider's error rate climbed during a release",
+        "scope": {
+          "scope": "global"
+        }
+      },
+      "kind": "kill_switch",
+      "seq": 2,
+      "shard": "pop-1-0",
+      "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "entry": 2,
+        "issued_by": "dev-operator",
+        "mode": "stop",
+        "reason_code": "the canary is being held while its drift is read",
+        "scope": {
+          "bundle": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+          "scope": "bundle"
+        }
+      },
+      "kind": "kill_switch",
+      "seq": 3,
+      "shard": "pop-1-0",
+      "subject": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "budget": {
+          "cost": 2,
+          "runs": 0,
+          "tokens": 0,
+          "wall_ms": 0
+        },
+        "campaign": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "meta_optimizer": "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+        "method": "mcmc",
+        "optimizer_template": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+        "seeds": [
+          "sha256:0101010101010101010101010101010101010101010101010101010101010101"
+        ],
+        "stop": {
+          "confirm_with_real_eval": true,
+          "hard": {
+            "budget": {
+              "cost": 2,
+              "runs": 0,
+              "tokens": 0,
+              "wall_ms": 0
+            },
+            "max_generations": 12
+          },
+          "plateau": {
+            "consecutive": 3,
+            "metric": "value_function",
+            "min_improvement": 0.01,
+            "window": 5
+          }
+        }
+      },
+      "kind": "campaign_started",
+      "seq": 4,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 1,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.41
+      },
+      "kind": "generation",
+      "seq": 5,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 1,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.56
+      },
+      "kind": "generation",
+      "seq": 6,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 1,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.64
+      },
+      "kind": "generation",
+      "seq": 7,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.645
+      },
+      "kind": "generation",
+      "seq": 8,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6455
+      },
+      "kind": "generation",
+      "seq": 9,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 10,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 11,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 12,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 13,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "committed": 0,
+        "cost": {
+          "cost": 0.12,
+          "runs": 6,
+          "tokens": 40000,
+          "wall_ms": 9000
+        },
+        "evaluated": 6,
+        "gen": 0,
+        "population": {
+          "id": "pop-1",
+          "kind": "agent",
+          "level": 2,
+          "shard": "pop-1-0"
+        },
+        "value": 0.6456
+      },
+      "kind": "generation",
+      "seq": 14,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    },
+    {
+      "actor": "system:s1-dev",
+      "data": {
+        "campaign": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "confirmed_by_real_eval": true,
+        "reason": "plateau",
+        "value": 0.6456
+      },
+      "kind": "campaign_stopped",
+      "seq": 15,
+      "shard": "pop-1-0",
+      "subject": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "ts": 1700000000000
+    }
+  ],
+  "order": "seq_asc",
+  "shard": "pop-1-0",
+  "unhonoured": []
+}

@@ -177,9 +177,15 @@ fn diff(expected: &str, actual: &str) -> String {
 /// Compare one response against its golden file, or rewrite it when asked.
 fn check(name: &str, body: &Value) {
     let mut normalised = sorted(body);
-    if name == "events" {
-        // The only clock-stamped field in any of these bodies.
+    if name == "events" || name.starts_with("events_history") {
+        // The store stamps an event's `ts` as it appends, on both the window and
+        // the history route, because both serve the feed's `Line`.
         pin(&mut normalised, "ts");
+    }
+    if name == "campaigns" {
+        // A campaign record's `last_ts` is the `ts` of the last event that named
+        // it, so it is the same wall clock under another key.
+        pin(&mut normalised, "last_ts");
     }
     let actual = format!(
         "{}\n",
@@ -218,8 +224,16 @@ fn read(service: &mut Service, path: &str) -> Value {
     response.body
 }
 
-/// The twelve bodies the browser tier mocks, taken from one service driven to a
-/// state an operator could actually be looking at.
+/// The bodies the browser tier mocks, taken from one service driven to a state an
+/// operator could actually be looking at.
+///
+/// **This list is written out rather than harvested from `routes()`.** That is why
+/// `/campaigns`, `/rl` and `/events/history` arrived on `master` with no mock and
+/// nothing failed: a route missing from here is a route the UI is written against
+/// nothing at all, and the only thing that notices is a reader. Harvesting the
+/// route table instead is the fix, and it is not this change — several routes are
+/// answered outside the dispatcher and a few need a log or a store driven first, so
+/// the harvest needs a per-route drive rather than a loop.
 #[tokio::test]
 async fn the_web_fixtures_are_what_the_service_serves() {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -436,4 +450,212 @@ async fn the_web_fixtures_are_what_the_service_serves() {
         agent_s1::archive::SnapshotRebuild::none(),
     ));
     check("archive", &read(&mut service, "/archive"));
+
+    // ---- the campaign, the policy, and the log behind the window -------------
+    //
+    // Three routes landed on `master` with no fixture and nothing failed, because
+    // this test lists its fixtures rather than enumerating `routes()`: a route with
+    // no `check` call is a route the browser tier has no mock for, and the only
+    // thing that says so is a reader noticing. These three are together in one
+    // block for that reason — they are also one claim on screen. Campaigns folds
+    // `GET /rl` into itself, because the checkpoint is a fact about the campaign's
+    // method; Audit reads the window and `/events/history` as two sources with one
+    // row shape.
+    // First, the answer a node that declares no campaign gives — which is every
+    // node running `--dev`. It is a legal state and not a degraded one, and it is a
+    // separate fixture because it is the one the first-run sweep needs: a mock that
+    // only ever carried a running campaign would let a view render `running.method`
+    // with no branch for its absence.
+    check("campaigns_empty", &read(&mut service, "/campaigns"));
+
+    let search: agent_s1::config::SearchConfig = serde_json::from_value(json!({
+        "population": "pop-1",
+        "swarm": [hash, hash],
+        "evaluation": hash,
+        "price_table": hash,
+        "config_ref": hash,
+        "gate_policy": hash,
+        "seeds": [hash],
+        "archive": {},
+        // The section `Config::dev` does not declare. `method` is `mcmc`: a
+        // campaign naming `rl` is refused at start-up for want of a trained policy,
+        // so a fixture declaring it would mock a campaign this binary cannot run.
+        "campaign": {
+            "id": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "goal": "a cheaper assistant at no loss of quality",
+            "meta_optimizer":
+                "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+            "method": "mcmc",
+            "budget_cost": 2.0,
+            // The hard backstop, set above the plateau window on purpose: the
+            // plateau test is C7's normal exit, and a backstop that fired first
+            // would make `last_stop.reason` read `budget` for a campaign that
+            // plateaued.
+            "max_generations": 12,
+        },
+    }))
+    .expect("a search section with a campaign");
+    let declared = search
+        .campaign
+        .clone()
+        .expect("the section just declared one");
+    // Built by the function the writer builds it with, so the price table, the
+    // optimizer template, the population and the seeds are the search's own rather
+    // than written down twice.
+    let campaign =
+        agent_s1::campaign::of(&search, &declared, &shard, 2).expect("the declared campaign");
+    service.config.search = Some(search);
+
+    // C7's own `run_campaign_with`, over a stub Optimizer.
+    //
+    // **The invented part, named.** C6 inside a slice needs an environment, a
+    // provider connection and a store closure — `crates/s1/tests/campaign.rs`
+    // builds all three — and what a fixture needs is the events a campaign emits,
+    // which are C7's and which `run_campaign_with` produces from any runner. So the
+    // six slice values are chosen, rising and then flat so the campaign exits on
+    // its plateau test rather than on its budget. Everything folded out of them is
+    // the service's: the kinds, the subjects, the sums, the stop reason.
+    struct Plateauing {
+        values: Vec<f64>,
+        run: usize,
+    }
+    impl agent_meta_optimizer::campaign::OptimizerRunner for Plateauing {
+        fn run_slice(
+            &mut self,
+            _slice: &agent_meta_optimizer::campaign::Slice,
+        ) -> std::result::Result<
+            agent_meta_optimizer::campaign::SliceOutcome,
+            agent_meta_optimizer::MetaError,
+        > {
+            let i = self.run;
+            self.run += 1;
+            let value = self
+                .values
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| *self.values.last().expect("values"));
+            Ok(agent_meta_optimizer::campaign::SliceOutcome {
+                best: Some(HashId::from_sha256([0x2b; 32])),
+                value,
+                spent: Budget {
+                    tokens: 40_000,
+                    cost: 0.12,
+                    wall_ms: 9_000,
+                    runs: 6,
+                },
+                // The sign test's input: the front advances while the value climbs
+                // and not after, which is what makes `advancing` of `n` a figure
+                // rather than a count of slices.
+                pareto_advance: i < 3,
+                generations: 1,
+            })
+        }
+    }
+    let mut runner = Plateauing {
+        values: vec![0.41, 0.56, 0.64, 0.645, 0.6455, 0.6456],
+        run: 0,
+    };
+    let outcome = {
+        let mut method =
+            agent_meta_optimizer::campaign::method_for(&campaign.method, None).expect("mcmc");
+        agent_meta_optimizer::campaign::run_campaign_with(
+            campaign.clone(),
+            agent_meta_optimizer::reward::Weights::default(),
+            &HashId::from_sha256([7; 32]),
+            &agent_meta_optimizer::campaign::Plan::new(campaign.stop.plateau.window),
+            &mut runner,
+            method.as_mut(),
+        )
+        .expect("the campaign runs")
+    };
+
+    // The drafts `Loops::meta_optimizer_step` makes of those events, by its own
+    // mapping: the kind through `plugins::kind_str`, so a kind S1 forwards for no
+    // plug-in is an error here too, and the subject is the campaign — the field a
+    // reader filtering by subject is asking about.
+    let campaign_drafts: Vec<agent_obs::sink::Draft> = outcome
+        .events
+        .iter()
+        .map(|event| agent_obs::sink::Draft {
+            kind: agent_s1::plugins::kind_str(event.kind()).expect("a kind S1 forwards"),
+            subject: event.campaign().unwrap_or_else(|| campaign.id.clone()),
+            data: event.data(),
+            evidence: vec![],
+        })
+        .collect();
+    assert!(
+        campaign_drafts.iter().any(|d| d.kind == "campaign_started")
+            && campaign_drafts.iter().any(|d| d.kind == "campaign_stopped"),
+        "a campaign that neither started nor stopped folds to nothing a reader can read"
+    );
+    writer
+        .append(&campaign_drafts, &mut log, &fence)
+        .await
+        .expect("the campaign's events append");
+    let whole = log.read(&shard, 0, 1_000).await.expect("read back");
+    // Folded by the service over the batch the writer read back, which is the path
+    // a restart takes: that is what makes `/campaigns` a claim about the deployment
+    // rather than about this process.
+    service.replay(&shard, &whole[events.len()..]);
+    // The running snapshot, published the way the writer tick publishes it.
+    //
+    // Assembled field for field as `Loops::campaign_snapshot` assembles it, because
+    // a `Loops` needs the environment and the provider connection `Config::dev` has
+    // neither of — and field for field rather than behind a helper, so a field added
+    // to `Running` stops this test compiling instead of going quietly unmocked.
+    //
+    // `policy` is absent and `last_result` is `None`, and neither is arranged:
+    // `rl::restore` has no caller in the binary and nothing appends
+    // `baseline_result`, so this is what every running S1 publishes.
+    service.campaign_running = Some(agent_s1::campaign::Running {
+        id: campaign.id.clone(),
+        goal: campaign.goal.clone(),
+        meta_optimizer: campaign.meta_optimizer.clone(),
+        optimizer_template: campaign.optimizer_template.clone(),
+        method: campaign.method.clone(),
+        budget: campaign.budget,
+        stop: campaign.stop.clone(),
+        populations: campaign.populations.clone(),
+        as_of: NOW + 8_000,
+        policy: None,
+        policy_absent: Some(agent_s1::campaign::NO_POLICY),
+        last_result: None,
+    });
+    check("campaigns", &read(&mut service, "/campaigns"));
+
+    // `GET /rl`, which the dispatcher does not serve: the fold is a paged log read
+    // and the bytes behind the hash are a store read, so `bin/s1.rs` answers it and
+    // this calls what that handler calls.
+    //
+    // **The checkpoint is absent, and a populated fixture would be a fiction.** The
+    // only thing that appends an `rl_policy_checkpoint` is a campaign step whose
+    // method is `rl` (`Loops::meta_optimizer_step`), and a campaign naming `rl` is
+    // refused at start-up for want of a restored policy, because `rl::restore` has
+    // no caller. No running deployment can reach the state where this route serves
+    // a summary, so the honest fixture is the absence with its reason — the same
+    // decision as `functions` being `[]`.
+    let policy_state = agent_s1::rl::state(&log, &shard, NOW + 9_000)
+        .await
+        .expect("an untrained population is an answer, not a failure");
+    check(
+        "rl",
+        &serde_json::to_value(&policy_state).expect("the state serialises"),
+    );
+
+    // The log behind the window, out of C4's own indexes. Two bodies, because the
+    // second is the only evidence for a row Audit has to draw: `since` is the live
+    // feed's cursor and is nothing here, so a caller that sent one and got page one
+    // back would believe it had paged. The route names it in `ignored` instead.
+    check(
+        "events_history",
+        &agent_s1::feed::history(&store, &shard, "limit=100", NOW + 9_000)
+            .await
+            .expect("the history query"),
+    );
+    check(
+        "events_history_ignored",
+        &agent_s1::feed::history(&store, &shard, "limit=100&since=4", NOW + 9_000)
+            .await
+            .expect("the history query"),
+    );
 }
