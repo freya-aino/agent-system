@@ -188,13 +188,17 @@ with no retry in 1.4 minutes.
 waits on a fold the writer has not published yet and the views poll on a 15s floor.
 
 **The node is slow while it is working**, and the tier is the first thing that
-measured it. `GET /archive` costs 1-15ms at the first commit, 10s after a few
-minutes of generations and 17s at generation 60 on this laptop. Loading the page
-itself took 37s in one serial run — the same run in which two trivial assertions
-cost 2.4s — which is request latency, not rendering: `Service` is behind one mutex
-and the search loops hold it, so a read queues behind whatever generation is
-running. Both are the service's own characteristics, worth fixing on their own
-account, and the tier's timeout accommodates them rather than hiding them.
+measured it. Loading the page took 36.9s in one serial run — the same run in which
+two trivial assertions cost 2.4s — which is request latency, not rendering:
+`Service` is behind one mutex and the writer tick holds it for a whole turn, so a
+read queues behind whatever generation is running (`docs/roadmap.md`, "State"). The
+tier's timeout accommodates that rather than hiding it.
+
+The `GET /archive` figures that used to be quoted here — 1-15ms at the first commit,
+10s after a few minutes of generations, 17s at generation 60 — are **one
+unreproduced observation on one laptop**. The same read against the compose node is
+7ms flat at archive generation 356. Treat the contention as real and the latency
+number as unconfirmed until something measures per-route timing on the node itself.
 
 A caution for whoever extends the tier: a config with no `[[connections]]` block
 starts cleanly and then fails a generation later, because nothing can dispatch and

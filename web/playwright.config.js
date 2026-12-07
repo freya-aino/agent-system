@@ -85,12 +85,15 @@ export default defineConfig({
       retries: 1,
       // Four and a half times the mocked tier's 20s, and measured rather than
       // guessed: a live read waits on a fold the writer has not published yet, the
-      // views poll on a 15s floor, and `GET /archive` gets slower as the log grows
-      // — 1-15ms at the first commit, 10s after a few minutes of generations, 17s
-      // at generation 60 (see tests/README.md). The slowest test observed was 37s
-      // against a node three minutes old. An interception can be instant; a
-      // projection folded out of a growing log cannot, and a shorter timeout would
-      // only move that into a failure message that named the browser.
+      // views poll on a 15s floor, and `Service` is behind one mutex the writer
+      // tick holds for a whole turn, so a read queues behind a generation. The
+      // slowest page load observed was 36.9s against a node three minutes old, in a
+      // run where two trivial assertions cost 2.4s. The `GET /archive` figures that
+      // stood here — 10s after a few minutes, 17s at generation 60 — are one
+      // unreproduced observation and are not the reason for this number (see
+      // tests/README.md). An interception can be instant; a read serialised against
+      // a generation cannot, and a shorter timeout would only move that into a
+      // failure message that named the browser.
       timeout: 90_000,
       use: {
         baseURL: 'http://127.0.0.1:8080',

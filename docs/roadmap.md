@@ -1365,6 +1365,58 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   ask the store. Closing it means either moving the route into the HTTP layer beside
   the two store-served reads, or giving the handler an async seam — a design
   decision, not a loose end.
+- **A read queues behind whatever generation is running.** `Service` sits behind one
+  `tokio::sync::Mutex` in `crates/s1/src/bin/s1.rs`, `Service::handle` takes `&mut
+  self`, and the writer tick holds that guard for the whole of a turn — the queue
+  reclaim, the results it applies, the search step, the outbox append and the
+  read-back fold. Every HTTP handler takes the same lock, so a read is serialised
+  against a generation rather than against other reads. The locking is unchanged
+  here; this is the record of it.
+
+  **What it cost: the `@live` Playwright tier is serial, and that is why.** Six
+  browsers against one dev node is a load test — each holds an
+  `/events/subscribe` connection open while the node runs a generation every second
+  with four run workers — and it timed out four of six tests on pages the traces
+  show had already rendered. Serially the same six pass with no retry in 1.4
+  minutes. The tier's timeout is 90 s against the mocked tier's 20 s for the same
+  reason. The measurement that stands is a page load of **36.9 s** in a serial run
+  in which two trivial assertions cost **2.4 s**; that is request latency and not
+  rendering.
+
+  **Confirmed and unconfirmed, apart.** The contention is confirmed: it is in the
+  lock's own shape, and the serial tier is the cost of it. The **latency figure is
+  not**. One report put `GET /archive` at 10–17 s on a node at generation 60. It did
+  not reproduce against the compose node, where the same read is 7 ms flat at
+  archive generation 356, so it is one unreproduced observation on one laptop and
+  the cause is unestablished — a mutex held by a generation and an `/archive` fold
+  that grows with the log are different diagnoses with different fixes, and nothing
+  measured here separates them. A reproduction wants the node's own timing per
+  route, which it does not publish.
+
+  **What settling it would involve, and it is a design decision rather than a
+  patch.** The read models are folds and the writer is the only mutator, so the
+  shape available without a crate is a published snapshot: the tick builds an
+  immutable `Arc<Snapshot>` at the end of its turn and swaps the pointer, handlers
+  read the snapshot and never the live struct, and a read model's `as_of` becomes
+  the snapshot's rather than the moment of the read. That is not a local change:
+  `Service::handle` is one entry for reads and mutations both, the mutating handlers
+  need the write side (the outbox, the idempotency keys, the promotion queue), and
+  rule 4 — a projection says it is one and when it was read — would then be a claim
+  about the snapshot, which is a stronger and more honest statement but a different
+  one from what every view prints today. Splitting the entry into a read path over
+  a snapshot and a write path under the mutex is the decision; the measurement that
+  would justify sizing it is the per-route timing above.
+- **Closed: two log lines that named the wrong condition.** `s1: a generation's
+  genealogy could not be written: parent X of X is not present` read as a Unit named
+  as its own parent; `Store::link` answers a real self-parent with `Cycle`, and that
+  message was `UnknownParent { child, parent: child }` standing in for an absent
+  *child* object. It is `UnknownChild` with its own sentence now. `s1: append to
+  pop-1-0 failed: fenced out of shard pop-1-0: epoch 0 is stale` never carried an
+  epoch at all: `storelog::map` sees only the error and filled `epoch: 0`, so every
+  lost lease read as a writer appending under the placeholder fence `bin/s1.rs`
+  builds before its first lease. `map_fenced` names the epoch the refused write
+  carried, and the two reported lines were a lapsed 30 s test lease and a generation
+  whose child object was not stored.
 - SSE is a 30 s bounded 500 ms poll of the in-memory feed, not log-driven.
 - `QueueBackend::{Redis,Sqs}`, `ControlBackend::Postgres` and `AuthMode::Oidc` are
   config names with no code behind them; `Queue` is a concrete struct with no trait
