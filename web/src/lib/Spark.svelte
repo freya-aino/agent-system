@@ -1,5 +1,12 @@
 <script>
   // A series as inline SVG. Twenty lines against a charting dependency.
+  //
+  // The target line below asked for `--muted`, which `lib/tokens.css` does not
+  // define. An undefined custom property in `stroke` is invalid at computed-value
+  // time and inherits, and `stroke`'s initial value is `none` — so the line was in
+  // the DOM and painted nothing. Every series this component has ever drawn was
+  // drawn without the line it is read against. `tests/e2e/tokens.spec.js` holds the
+  // assertion.
   /** @type {(number | null)[]} */
   export let points = []
   /** @type {number | null} */
@@ -49,13 +56,13 @@
     stroke: var(--bad);
   }
   .target {
-    stroke: var(--muted);
+    stroke: var(--fg-3);
     stroke-dasharray: 3 3;
     stroke-width: 1;
   }
   .last {
     font-variant-numeric: tabular-nums;
-    color: var(--muted);
+    color: var(--fg-3);
   }
   .last.breaching {
     color: var(--bad);

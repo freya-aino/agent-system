@@ -129,7 +129,7 @@
 <style>
   .chip {
     display: inline-block;
-    background: var(--chip);
+    background: var(--surface-2);
     border-radius: 3px;
     padding: 0 0.35em;
     margin-right: 0.3em;
