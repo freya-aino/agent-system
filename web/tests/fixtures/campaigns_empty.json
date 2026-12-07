@@ -1,0 +1,8 @@
+{
+  "as_of": 1700000009000,
+  "campaigns": [],
+  "rebuilt": true,
+  "running": null,
+  "running_absent": "this node drives no campaign: `[search.campaign]` declares none, so C6 runs bare generations and C7 drives nothing",
+  "unreadable": 0
+}

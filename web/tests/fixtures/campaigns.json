@@ -1,0 +1,110 @@
+{
+  "as_of": 1700000009000,
+  "campaigns": [
+    {
+      "baseline": null,
+      "budget_exhausted": null,
+      "declared": {
+        "budget": {
+          "cost": 2.0,
+          "runs": 0,
+          "tokens": 0,
+          "wall_ms": 0
+        },
+        "meta_optimizer": "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+        "method": "mcmc",
+        "optimizer_template": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+        "seeds": [
+          "sha256:0101010101010101010101010101010101010101010101010101010101010101"
+        ],
+        "stop": {
+          "confirm_with_real_eval": true,
+          "hard": {
+            "budget": {
+              "cost": 2.0,
+              "runs": 0,
+              "tokens": 0,
+              "wall_ms": 0
+            },
+            "max_generations": 12
+          },
+          "plateau": {
+            "consecutive": 3,
+            "metric": "value_function",
+            "min_improvement": 0.01,
+            "window": 5
+          }
+        }
+      },
+      "first_seq": 4,
+      "id": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "last_seq": 15,
+      "last_stop": {
+        "confirmed_by_real_eval": true,
+        "reason": "plateau",
+        "value": 0.6456
+      },
+      "last_ts": 1700000000000,
+      "slices": {
+        "advancing": 3,
+        "best_value": 0.6456,
+        "last_value": 0.6456,
+        "n": 10,
+        "spent": {
+          "cost": 1.2000000000000002,
+          "runs": 60,
+          "tokens": 400000,
+          "wall_ms": 90000
+        }
+      },
+      "starts": 1,
+      "stops": 1
+    }
+  ],
+  "rebuilt": true,
+  "running": {
+    "as_of": 1700000008000,
+    "budget": {
+      "cost": 2.0,
+      "runs": 0,
+      "tokens": 0,
+      "wall_ms": 0
+    },
+    "goal": "a cheaper assistant at no loss of quality",
+    "id": "sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "last_result": null,
+    "meta_optimizer": "sha256:5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+    "method": "mcmc",
+    "optimizer_template": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+    "policy": null,
+    "policy_absent": "this node restored no trained policy: `rl::restore` has no caller in the binary, so a campaign naming `rl` is refused at start-up rather than run under a uniform policy",
+    "populations": [
+      {
+        "id": "pop-1",
+        "kind": "agent",
+        "level": 2,
+        "shard": "pop-1-0"
+      }
+    ],
+    "stop": {
+      "confirm_with_real_eval": true,
+      "hard": {
+        "budget": {
+          "cost": 2.0,
+          "runs": 0,
+          "tokens": 0,
+          "wall_ms": 0
+        },
+        "max_generations": 12
+      },
+      "plateau": {
+        "consecutive": 3,
+        "metric": "value_function",
+        "min_improvement": 0.01,
+        "window": 5
+      }
+    }
+  },
+  "running_absent": null,
+  "unreadable": 0
+}
