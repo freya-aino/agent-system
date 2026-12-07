@@ -449,6 +449,29 @@ async fn links_are_idempotent_and_refuse_cycles_unknown_parents_and_conflicts() 
         .await,
         Err(StoreError::UnknownParent { .. })
     ));
+    // An absent *child* is its own refusal, and says so. It used to be reported as
+    // `UnknownParent { child, parent: child }` — "parent X of X is not present" —
+    // which reads as a Unit named as its own parent, a condition `link` answers with
+    // `Cycle` instead. One of those lines was reported out of S1's `a generation's
+    // genealogy could not be written` and sent its reader after a self-parent.
+    let refusal = s
+        .link(
+            Zone::Inbound,
+            &absent,
+            std::slice::from_ref(&a),
+            &provenance("mutate"),
+            &fence,
+        )
+        .await
+        .expect_err("a child the store does not hold cannot be linked");
+    assert!(
+        matches!(&refusal, StoreError::UnknownChild { child } if child == &absent),
+        "{refusal:?}"
+    );
+    assert!(
+        refusal.to_string().contains("child") && !refusal.to_string().contains("parent"),
+        "the message must not name a parent: {refusal}"
+    );
     assert!(matches!(
         s.link(
             Zone::Inbound,

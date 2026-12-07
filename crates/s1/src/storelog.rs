@@ -88,6 +88,25 @@ pub(crate) fn map(error: StoreError) -> S1Error {
     }
 }
 
+/// The same mapping where the fence is in hand, so a fencing names the epoch the
+/// refused write carried.
+///
+/// `map` cannot do this: it sees only the error, and it filled `epoch: 0`. Every
+/// lost lease was therefore reported as `fenced out of shard pop-1-0: epoch 0 is
+/// stale` whatever the real epoch was, which reads as a writer appending under the
+/// placeholder fence `bin/s1.rs` builds before its first lease rather than as the
+/// lease that lapsed under a writer holding epoch 7. Two of those lines were
+/// reported from a loaded run and cost someone the wrong search.
+pub(crate) fn map_fenced(error: StoreError, fence: &Fence) -> S1Error {
+    match error {
+        StoreError::NotWriter { shard, .. } => S1Error::Fenced {
+            shard: shard.to_string(),
+            epoch: fence.epoch,
+        },
+        other => map(other),
+    }
+}
+
 impl<B: Backend + 'static> Log for StoreLog<B> {
     fn append<'a>(
         &'a mut self,
@@ -116,7 +135,7 @@ impl<B: Backend + 'static> Log for StoreLog<B> {
                 .store
                 .append_batch(Zone::Inbound, &fence.shard, batch, fence)
                 .await
-                .map_err(map)?;
+                .map_err(|error| map_fenced(error, fence))?;
             // The new head, which is what `Store::head` reports and what the next
             // append starts from. C4 numbers events from zero, so the head is the
             // last sequence plus one rather than the last sequence.
@@ -272,6 +291,51 @@ mod tests {
             matches!(err, S1Error::Fenced { .. }),
             "the store's refusal must stay a fencing: {err}"
         );
+    }
+
+    /// A lease that **lapsed** — not one another node took — refuses the append, and
+    /// the refusal names the epoch the write carried.
+    ///
+    /// `verify_fence` refuses on `expires <= now` as well as on a stale epoch, and
+    /// the expiry is the one a loaded host actually hits: a writer still holding the
+    /// only lease, past its TTL. `crates/s1/tests/events_history.rs` used to hit it
+    /// by appending 1,040 events under a single 30 s lease, and now takes the lease
+    /// per batch as the writer tick does, so this is where the condition stays
+    /// recorded. A 1 ms TTL makes it deterministic without a clock seam: `Store`'s
+    /// injected clock is not reachable through `StoreLog`, which is generic over the
+    /// backend only.
+    #[tokio::test]
+    async fn a_lapsed_lease_is_refused_as_fencing_and_names_its_epoch() {
+        let store = memory_store();
+        let shard: ShardId = "pop-1-0".to_owned();
+        let fence = store
+            .lease(Zone::Inbound, &shard, 1)
+            .await
+            .expect("the lease");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut log = StoreLog::new(Arc::clone(&store));
+        let err = log
+            .append(
+                &fence,
+                &Actor::System("s1".to_owned()),
+                &[draft("committed", 5)],
+            )
+            .await
+            .expect_err("a lapsed lease cannot append");
+        match err {
+            S1Error::Fenced {
+                shard: named,
+                epoch,
+            } => {
+                assert_eq!(named, shard);
+                assert_eq!(
+                    epoch, fence.epoch,
+                    "the epoch the write carried, not the placeholder 0 this used to report"
+                );
+            }
+            other => panic!("a lapsed lease must stay a fencing: {other}"),
+        }
     }
 
     /// An empty batch is not a round trip. The tick drains an outbox that is often

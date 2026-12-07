@@ -49,10 +49,6 @@ fn store() -> Arc<Store<AnyBackend>> {
 async fn appended() -> (Arc<Store<AnyBackend>>, Service) {
     let store = store();
     let shard: ShardId = SHARD.to_owned();
-    let fence = store
-        .lease(Zone::Inbound, &shard, 30_000)
-        .await
-        .expect("the lease");
     let mut log = StoreLog::new(Arc::clone(&store));
     let mut writer = Writer::new(shard.clone(), "s1-a");
 
@@ -76,7 +72,22 @@ async fn appended() -> (Arc<Store<AnyBackend>>, Service) {
     }
     // In batches, because `append_batch` is atomic per batch and a thousand-event
     // batch is not the shape a tick appends.
+    //
+    // **The lease is taken per batch**, which is what the writer does: the tick
+    // takes it at the top of every turn and appends under the fence that turn
+    // granted (`crates/s1/src/bin/s1.rs`), so a fence older than the work it covers
+    // is not a shape a deployment has. Holding one 30 s lease across all 1,040
+    // events made this file a race against the machine — 9.6 s on an idle host, 32.9
+    // s with several cargo builds running, and two failures with
+    // `Fenced { shard: "pop-1-0", epoch: 0 }`, which is `verify_fence` refusing an
+    // append after `expires` passed. The TTL was not the thing that was wrong: a
+    // writer appending for longer than its lease renews, and this fixture was the
+    // only long-running writer in the suite that did not.
     for chunk in drafts.chunks(100) {
+        let fence = store
+            .lease(Zone::Inbound, &shard, 30_000)
+            .await
+            .expect("the lease");
         writer
             .append(chunk, &mut log, &fence)
             .await

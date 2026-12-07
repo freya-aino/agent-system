@@ -24,6 +24,17 @@ pub enum StoreError {
     #[error("parent {parent} of {child} is not present")]
     UnknownParent { child: HashId, parent: HashId },
 
+    /// The *child* object is absent, so there is nothing to hang a lineage on.
+    ///
+    /// Its own variant because `link` reported it as `UnknownParent { child,
+    /// parent: child }`, which renders as "parent X of X is not present" and reads
+    /// as a Unit named as its own parent — a condition `link` cannot even reach,
+    /// since a parent equal to the child is a `Cycle` two lines further down. One of
+    /// those lines was reported out of `s1: a generation's genealogy could not be
+    /// written` and sent its reader looking for a self-parent that was never there.
+    #[error("child {child} is not present in this zone, so it cannot be linked")]
+    UnknownChild { child: HashId },
+
     #[error("linking {child} under {parent} would close a cycle")]
     Cycle { child: HashId, parent: HashId },
 
@@ -86,6 +97,7 @@ impl StoreError {
         Some(match self {
             StoreError::CorruptObject { .. } | StoreError::Lost { .. } => ErrorCode::CorruptObject,
             StoreError::UnknownParent { .. }
+            | StoreError::UnknownChild { .. }
             | StoreError::Cycle { .. }
             | StoreError::LineageConflict { .. } => ErrorCode::UnknownParent,
             StoreError::NotWriter { .. } => ErrorCode::NotWriter,
