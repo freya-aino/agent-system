@@ -1383,15 +1383,22 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   in which two trivial assertions cost **2.4 s**; that is request latency and not
   rendering.
 
-  **Confirmed and unconfirmed, apart.** The contention is confirmed: it is in the
-  lock's own shape, and the serial tier is the cost of it. The **latency figure is
-  not**. One report put `GET /archive` at 10–17 s on a node at generation 60. It did
-  not reproduce against the compose node, where the same read is 7 ms flat at
-  archive generation 356, so it is one unreproduced observation on one laptop and
-  the cause is unestablished — a mutex held by a generation and an `/archive` fold
-  that grows with the log are different diagnoses with different fixes, and nothing
-  measured here separates them. A reproduction wants the node's own timing per
-  route, which it does not publish.
+  **Both confirmed, and the near-miss is the instructive part.** The contention is
+  in the lock's own shape and the serial tier is the cost of it. The latency figure
+  was recorded here as unreproduced, on the strength of five consecutive reads of
+  the compose node that all came back at 7 ms. That was the wrong measurement:
+  nothing about this is steady, so a clean sample proves nothing. Over **25** reads
+  of the same node at generation 2980 the median is **1 ms**, the maximum
+  **12.8 s**, and **one call in 25** exceeds a second; a separate first-call
+  measurement after a restart was **16.7 s** followed immediately by 3 ms and 2 ms.
+  A read arriving while the writer holds the mutex waits out the whole turn, and a
+  tight loop lands every call in the gap between turns.
+
+  The two diagnoses are therefore not alternatives: the mutex is what makes a read
+  wait, and the archive commit's per-member record write (~394 objects a generation,
+  §the archive replay) is part of what it waits for. The same term dominates
+  start-up, where the replay of 47,561 records over 241 generations took **61 s of a
+  67 s** boot.
 
   **What settling it would involve, and it is a design decision rather than a
   patch.** The read models are folds and the writer is the only mutator, so the

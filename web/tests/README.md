@@ -203,11 +203,19 @@ two trivial assertions cost 2.4s — which is request latency, not rendering:
 read queues behind whatever generation is running (`docs/roadmap.md`, "State"). The
 tier's timeout accommodates that rather than hiding it.
 
-The `GET /archive` figures that used to be quoted here — 1-15ms at the first commit,
-10s after a few minutes of generations, 17s at generation 60 — are **one
-unreproduced observation on one laptop**. The same read against the compose node is
-7ms flat at archive generation 356. Treat the contention as real and the latency
-number as unconfirmed until something measures per-route timing on the node itself.
+The `GET /archive` figures first reported here — around 10s after a few minutes of
+generations, 17s at generation 60 — are **reproduced**, and the way they were nearly
+dismissed is worth keeping. Five consecutive reads against the compose node came
+back at 7ms and the figure was recorded as unconfirmed on that basis. It is not a
+steady cost, so a clean sample proves nothing: over 25 reads of the same node at
+generation 2980 the median is **1ms**, the maximum **12.8s**, and **one call in 25**
+is over a second. A read that arrives while the writer holds the mutex waits out the
+whole turn; a read that arrives between turns is instant. Sampling in a tight loop
+lands every call in the same gap.
+
+So: the contention is confirmed and the latency is confirmed. Measure it as a
+distribution over a node that is actually running a search, never as a handful of
+calls in a row.
 
 A caution for whoever extends the tier: a config with no `[[connections]]` block
 starts cleanly and then fails a generation later, because nothing can dispatch and
