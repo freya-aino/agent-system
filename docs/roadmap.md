@@ -287,10 +287,26 @@ reads it with `fetch` and a frame parser rather than `EventSource`, which cannot
 a header — and owns its own cursor, since `request_cursor` reads `since` and has
 never read the `Last-Event-ID` its doc comment claimed.
 
-**Still open here:** `Projections::set_surface` has no caller outside a test, so
-`GET /deployments/{root}/functions` answers `[]` in every running S1 and the Served
-surface view cannot show a row. The error body carries the role a refusal needs only
-inside `detail` prose, and `code` is `unauthorized` for both 401 and 403, so a client
+**Settled since, by cutting the view rather than the dead end's symptom.**
+`Projections::set_surface` still has no caller outside a test and
+`GET /deployments/{root}/functions` still answers `{"functions": []}` in every running
+S1 — and it cannot answer anything else. A served surface may only be derived from a
+bundle the system published: no running S1 holds one, because `Loops::build_bundle`
+refuses every build for want of a router Unit and a default generalist that no seed
+set ships, no route accepts a bundle, and S1 has no registry reader. The feed that
+*does* fill `/deployments` is `POST /telemetry`, and a `TelemetryEnvelope` carries
+`bundle`, `adapter` and `isolation_level` but no `FunctionDescriptor`. Four of
+`ServedFunction`'s fields — `adapter`, `adapter_version`, `auth_mode`,
+`quota_per_caller` — have no producer anywhere in the workspace, which is the same
+fact from the other end. So the **Served surface** view is withdrawn (`web/SPEC.md`),
+`set_surface` stays as the one place a manifest-derived surface lands, and
+`readmodel.rs` carries an `#[ignore]`d test naming what would have to exist: a bundle
+built through `promotion::build::build` and its manifest kept where the fold can read
+it. Filling the view from a candidate Unit's own `functions`, or from config, would
+advertise a surface the outside world cannot reach.
+
+**Still open here:** the error body carries the role a refusal needs only inside
+`detail` prose, and `code` is `unauthorized` for both 401 and 403, so a client
 honouring "always show why" must read the status and the prose rather than a field.
 
 ### Identity and storage did not agree (C0/C4)

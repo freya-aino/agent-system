@@ -205,6 +205,28 @@ impl Projections {
     /// Register what a bundle advertises. It comes from the bundle, not from
     /// telemetry: the served surface is what the front will validate against, and
     /// it is known before any traffic arrives.
+    ///
+    /// **Nothing calls this outside a test, and the reason is not that the wiring was
+    /// forgotten.** A running S1 never holds a manifest to derive a surface from:
+    /// `Loops::build_bundle` refuses every build for want of a router Unit and a
+    /// default generalist that no seed set ships (`crates/s1/src/promote.rs`,
+    /// `build_unavailable`), there is no route by which a bundle could be handed in,
+    /// and S1 has no registry reader — the only registry in this crate is the
+    /// telemetry instance-key registry, which holds no bundles. The `deployments`
+    /// read model is filled from `POST /telemetry`, and a `TelemetryEnvelope` carries
+    /// `bundle`, `adapter` and `isolation_level` but no `FunctionDescriptor`: it is
+    /// the right feed for the numbers and cannot be the feed for the surface.
+    ///
+    /// Four of [`ServedFunction`]'s fields — `adapter`, `adapter_version`,
+    /// `auth_mode` and `quota_per_caller` — have no producer anywhere in the
+    /// workspace, which is the same fact from the other end: the row was written
+    /// before any source for it existed.
+    ///
+    /// So this stays as the one place a manifest-derived surface lands, and the
+    /// **Served surface** view is withdrawn until there is a manifest to feed it
+    /// (`web/SPEC.md`, `docs/roadmap.md`). Filling it from the candidate Unit's own
+    /// `functions`, or from config, would advertise to the outside world a surface
+    /// the outside world cannot reach.
     pub fn set_surface(&mut self, bundle: &HashId, functions: Vec<ServedFunction>) {
         let view = self
             .deployments
@@ -547,22 +569,67 @@ mod tests {
         );
     }
 
+    fn served(bundle: &HashId) -> ServedFunction {
+        ServedFunction {
+            bundle: bundle.clone(),
+            protocol: ProtocolName::Mcp,
+            advertised_as: "answer".to_owned(),
+            endpoint: "answer".to_owned(),
+            descriptor: FunctionDescriptor {
+                name: "answer".to_owned(),
+                description: "answer one question".to_owned(),
+                input: HashId::from_sha256([3; 32]),
+                output: HashId::from_sha256([4; 32]),
+                completion: agent_contracts::unit::Completion::Output,
+                scope: agent_contracts::unit::FunctionScope::Invocation,
+                timeout_ms: Some(30_000),
+                session_ttl_ms: None,
+            },
+            adapter: "mcp".to_owned(),
+            adapter_version: "2026-01".to_owned(),
+            auth_mode: "bearer".to_owned(),
+            quota_per_caller: None,
+            isolation_level: "microvm".to_owned(),
+            deploy_state: DeployState::Active,
+            traffic_share: 1.0,
+        }
+    }
+
     #[test]
     fn the_served_surface_is_known_before_any_traffic_arrives() {
         let bundle = HashId::from_sha256([9; 32]);
         let mut projections = Projections::new();
-        projections.set_surface(&bundle, vec![]);
-        assert!(projections.deployment(&bundle).is_some());
+        projections.set_surface(&bundle, vec![served(&bundle)]);
+        let view = projections.deployment(&bundle).expect("a deployment");
+        assert_eq!(view.functions.len(), 1);
+        assert_eq!(view.functions[0].advertised_as, "answer");
         assert!(
-            projections
-                .deployment(&bundle)
-                .unwrap()
-                .functions
-                .is_empty()
-        );
-        assert!(
-            projections.deployment(&bundle).unwrap().capacity.is_empty(),
+            view.capacity.is_empty() && view.members.is_empty(),
             "the surface comes from the bundle, the numbers from telemetry"
+        );
+    }
+
+    /// Recorded, failing by design, because the view it belongs to is withdrawn
+    /// rather than answered: see [`Projections::set_surface`].
+    ///
+    /// What would have to exist for this to run: a bundle a running S1 has actually
+    /// published. That means `promotion::build::build` reached from
+    /// `Loops::build_bundle` — which needs a seed set shipping a router Unit and a
+    /// default generalist — and the manifest kept where this fold can read it, so
+    /// `functions`, `members[].exposure`, `members[].share` and `limits` become the
+    /// row's own source. `adapter`, `adapter_version`, `auth_mode` and
+    /// `quota_per_caller` need a source of their own: the first two are the front's
+    /// (`s2::adapters::version_of`, which S1 does not depend on), and the last two
+    /// are not in the manifest at all, so either the manifest gains them or the row
+    /// loses them.
+    #[test]
+    #[ignore = "nothing publishes a bundle: `Loops::build_bundle` refuses for want of a \
+                router Unit and a default generalist, so no manifest reaches `set_surface`"]
+    fn the_served_surface_comes_from_a_bundle_the_system_published() {
+        panic!(
+            "no running S1 holds a manifest: `crates/s1/src/promote.rs::build_unavailable` \
+             refuses every build, there is no route that accepts a bundle, and S1 has no \
+             registry reader"
         );
     }
 }
