@@ -197,6 +197,19 @@ pub struct Deployment {
     pub interval_ms: i64,
     /// The web assets directory, if this node serves a UI.
     pub web_root: Option<String>,
+    /// The one S2 instance allowed to push telemetry, and the key it signs with.
+    ///
+    /// Both are rendered because an empty `[auth].instance_keys` accepts nothing —
+    /// the right default for a real deployment and the wrong one for a dev node,
+    /// where `agent-s1-telemetry-fixture` is the only way members, a capacity
+    /// series and live fitness come to exist at all. The fixture reads the pair out
+    /// of this same file, so it is configured once and the two cannot disagree.
+    ///
+    /// The key is a shared secret for a dev-profile HMAC and not a credential: it
+    /// authorises a loopback push into this data directory and reaches nothing
+    /// else, the same standing the four dev tokens have.
+    pub instance: String,
+    pub instance_key: String,
 }
 
 impl Default for Deployment {
@@ -210,6 +223,8 @@ impl Default for Deployment {
             budget_cost: 5.0,
             interval_ms: 1_000,
             web_root: None,
+            instance: "dev-1".to_owned(),
+            instance_key: "dev-telemetry-key".to_owned(),
         }
     }
 }
@@ -268,6 +283,16 @@ isolation = "process"
 [auth]
 mode = "static_tokens"
 
+# The S2 instance allowed to push telemetry, by key id, and the key it signs with.
+# Without this the node registers no instance, `POST /telemetry` accepts nothing,
+# and the node has no members, no capacity series and no live fitness — because
+# those three exist only as a projection of an envelope. The dev-profile signature
+# is an HMAC over the value here, which is a shared secret for a loopback push into
+# this data directory and not a credential to anything: the same standing the four
+# dev tokens have. `agent-s1-telemetry-fixture` reads the pair out of this file.
+[auth.instance_keys]
+{instance:?} = {instance_key:?}
+
 # The deterministic fake provider: no network, no credential, no spend. The name is
 # the connection the seeds' model primitive pins, and the model id is the one it
 # pins, so a run dispatches instead of refusing an unknown model.
@@ -315,6 +340,8 @@ interval_ms = {interval_ms}
         web_root = web_root,
         store_root = format!("{}/store", deployment.data_dir.trim_end_matches('/')),
         log_root = format!("{}/log", deployment.data_dir.trim_end_matches('/')),
+        instance = deployment.instance,
+        instance_key = deployment.instance_key,
         connection = crate::batch::CONNECTION,
         model = crate::batch::MODEL_ID,
         population = deployment.population,
@@ -424,6 +451,40 @@ mod tests {
             text.contains("PLACEHOLDER"),
             "the one placeholder says so in the file it is written into"
         );
+    }
+
+    /// The two fields a dev node needs before it has anything to show: the web
+    /// root, so the scripted path serves the same interface the compose stack does,
+    /// and the instance key, so `POST /telemetry` accepts the fixture's push.
+    ///
+    /// An empty `[auth].instance_keys` accepts nothing, which is the right default
+    /// and leaves a node with no members, no capacity series and no live fitness —
+    /// the three things that exist only as a projection of an envelope.
+    #[test]
+    fn a_node_that_serves_a_ui_and_accepts_telemetry_is_configured_for_both() {
+        let roles = roles(&set()).unwrap();
+        let deployment = Deployment {
+            data_dir: "run".to_owned(),
+            web_root: Some("web/dist".to_owned()),
+            ..Deployment::default()
+        };
+        let value: toml::Value =
+            toml::from_str(&render(&roles, &deployment)).expect("the recipe is valid TOML");
+        assert_eq!(value["web_root"].as_str(), Some("web/dist"));
+        assert_eq!(
+            value["auth"]["instance_keys"]["dev-1"].as_str(),
+            Some("dev-telemetry-key"),
+            "the fixture signs as this instance and reads the key from this file"
+        );
+    }
+
+    /// A headless node is still a valid configuration — the API is the product —
+    /// so `web_root` is absent rather than empty when no UI was asked for.
+    #[test]
+    fn a_node_asked_for_no_ui_carries_no_web_root_at_all() {
+        let roles = roles(&set()).unwrap();
+        let value: toml::Value = toml::from_str(&render(&roles, &Deployment::default())).unwrap();
+        assert!(value.get("web_root").is_none());
     }
 
     /// The emitted file holds no absolute path but the data directory it was asked
