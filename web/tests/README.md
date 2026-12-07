@@ -105,7 +105,7 @@ does not match. The fixture binary signs; the tests post nothing.
 The fixture takes the instance key, the bind address and the member hashes out of
 the config the node was started on, so nothing is passed twice and allowed to
 disagree. Its numbers are deterministic in the window index — which is why
-`capacity.spec` can assert `1620ms`, the sixth window's observed p99, rather than
+the capacity test asserts `1620ms`, the sixth window's observed p99, rather than
 only that a series rendered: a series that stopped folding after the first envelope
 would pass the weaker assertion.
 
