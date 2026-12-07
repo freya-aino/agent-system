@@ -609,7 +609,6 @@ mod tests {
         assert_eq!(Route::parse("PUT", "/experiments"), Route::NotFound);
     }
 
-
     /// A path segment that was percent-encoded is the same route as the one that
     /// was not, and the asset fallback still sees what the caller wrote.
     ///
@@ -629,7 +628,10 @@ mod tests {
         for (raw, enc) in [
             (format!("/units/{hash}"), format!("/units/{encoded}")),
             (format!("/lineages/{hash}"), format!("/lineages/{encoded}")),
-            (format!("/promotions/{hash}"), format!("/promotions/{encoded}")),
+            (
+                format!("/promotions/{hash}"),
+                format!("/promotions/{encoded}"),
+            ),
             (
                 format!("/deployments/{hash}/members"),
                 format!("/deployments/{encoded}/members"),
@@ -1098,6 +1100,52 @@ mod tests {
             assert!(
                 served.contains_key(route),
                 "the document advertises {entry}, which no request reaches"
+            );
+        }
+
+        // And each documented path is checked against the route it claims.
+        //
+        // **The two set comparisons above are not enough, and that was found by
+        // running the experiment rather than by reading the test.** They compare
+        // sets of `Discriminant<Route>`, so a documented path for a variant that
+        // is already reachable by some *other* path is invisible to both of them:
+        // adding `("get", "/nonesuch", Route::Health)` to `routes()` passed, with
+        // `/healthz` keeping the discriminant satisfied. The document could
+        // advertise a path no request reaches and the pin would stay green —
+        // which is the failure the pin exists to prevent, in the one direction
+        // nobody checked.
+        //
+        // So every entry is probed: its `{placeholder}` segments become the
+        // opaque segment the harvest already uses, and the request that path
+        // describes must reach the variant the entry declares.
+        for (method, path, route) in routes() {
+            let probe: String = path
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(|segment| {
+                    if segment.starts_with('{') && segment.ends_with('}') {
+                        "x"
+                    } else {
+                        segment
+                    }
+                })
+                .fold(String::new(), |mut acc, segment| {
+                    acc.push('/');
+                    acc.push_str(segment);
+                    acc
+                });
+            let probe = if probe.is_empty() {
+                "/".to_owned()
+            } else {
+                probe
+            };
+            let reached = Route::parse(&method.to_uppercase(), &probe);
+            assert_eq!(
+                discriminant(&reached),
+                discriminant(&route),
+                "the document advertises {} {path}, and that request reaches {reached:?} \
+                 instead of the route the entry declares",
+                method.to_uppercase(),
             );
         }
     }
