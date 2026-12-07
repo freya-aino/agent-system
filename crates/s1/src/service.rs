@@ -845,6 +845,11 @@ impl Service {
     /// and one judged on inbound evaluation are different claims, and merging them
     /// into one list would make a reviewer read two claims as one.
     ///
+    /// **`provenance` is served with `four_eyes`, because one is the subject of the
+    /// other.** Self-approval is refused by comparing the decider against the
+    /// proposal's provenance, and the route carried the flag without the record it
+    /// is compared against.
+    ///
     /// A decided entry stays in the queue's map, so this is also the per-subject
     /// history of a proposal: the third of the three states of knowledge.
     fn promotion(&self, id: &str, now: Timestamp) -> Result<Value> {
@@ -857,10 +862,34 @@ impl Service {
         Ok(json!({
             "proposal": entry.proposal.id,
             "candidate": entry.proposal.candidate,
+            // The baseline the class was decided against. A reviewer who cannot
+            // reach it cannot check the comparison the class rests on, and
+            // `classify` reads exactly this pair.
+            "baseline": entry.proposal.baseline,
+            "exposure": entry.proposal.exposure,
             "class": class.as_str(),
+            "created": entry.proposal.created,
+            "functions": entry.proposal.functions,
             "inbound": entry.inbound,
             "live": entry.live,
             "decisions": entry.decisions,
+            // **Who produced the candidate and who ran its gates.**
+            //
+            // `four_eyes` was served without the thing it is checked against.
+            // `approval::check` refuses an approval whose actor appears in this
+            // record — `Provenance::is_interested` — so an approver could read
+            // "four eyes: on", click, and learn from the refusal that they were
+            // the proposer. The comparison is the service's and stays the
+            // service's; this is what lets the surface say so before the click.
+            "provenance": {
+                "produced_by": entry.provenance.produced_by,
+                "gated_by": entry.provenance.gated_by,
+            },
+            // When a build was requested, or null. An entry whose build was
+            // requested has left `pending` and is only reachable by this route, so
+            // without the field the detail view cannot tell a queued proposal from
+            // one that is already being built.
+            "build_requested": entry.build_requested,
             "blocked_by": explanation
                 .as_ref()
                 .map(|e| e.blocked_by.clone())
@@ -1852,6 +1881,39 @@ mod tests {
         assert_eq!(body["four_eyes"], true, "the default for a schema change");
         assert_eq!(body["gate_policy"]["id"], json!(service.gate_policy.id));
         assert!(body["mirror_share"].is_number());
+    }
+
+    /// The route serves the record `four_eyes` is checked against.
+    ///
+    /// It served the flag and not the provenance, so an approver read "four eyes:
+    /// on" with nothing on screen saying whether they were the proposer —
+    /// `approval::check` refuses a decision whose actor appears in this record, and
+    /// the only way to find that out was to click and read the refusal. The
+    /// comparison stays the service's; this is what lets the surface anticipate it.
+    #[test]
+    fn one_promotion_serves_the_provenance_four_eyes_is_compared_against() {
+        let mut service = service();
+        let id = a_queued_proposal(&mut service);
+        let response = service.handle(
+            "GET",
+            &format!("/promotions/{id}"),
+            Some("t-viewer"),
+            &json!({}),
+            1_000,
+        );
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        let body = &response.body;
+        assert_eq!(body["provenance"]["produced_by"], "optimizer:o-1");
+        assert_eq!(body["provenance"]["gated_by"], json!(["system:gates"]));
+        // And the baseline the class was decided against, which `classify` reads
+        // as the other half of the pair.
+        assert_eq!(body["baseline"], json!(HashId::from_sha256([4; 32])));
+        assert_eq!(body["exposure"], "front");
+        assert_eq!(
+            body["build_requested"],
+            Value::Null,
+            "nothing has been approved, so no build has been asked for"
+        );
     }
 
     #[test]

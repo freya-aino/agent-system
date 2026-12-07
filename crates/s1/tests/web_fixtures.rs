@@ -219,7 +219,82 @@ fn read(service: &mut Service, path: &str) -> Value {
     response.body
 }
 
-/// The twelve bodies the browser tier mocks, taken from one service driven to a
+/// A proposal on the queue, gated on exactly one of the gates its class requires.
+///
+/// Part-gated on purpose: the rows with no result are what the detail route exists
+/// to show, and a fully gated proposal would pin a fixture in which rule 6's case
+/// does not occur. A schema change, because that is the class `four_eyes` is on for
+/// by default, so the fixture carries the flag *and* the provenance it is compared
+/// against.
+///
+/// Driven through `Promotions`' own API rather than through a generation: a
+/// proposal from a loop tick needs a store, a population and a gate run, which is
+/// `promotions.rs`'s subject. What is pinned here is the response, and the response
+/// is `Service::handle`'s.
+fn a_queued_proposal(service: &mut Service) -> String {
+    use agent_contracts::bundle::{Drain, Exposure, OnBreach, RolloutPlan};
+    use agent_contracts::events::{GateResult, GateVerdict};
+    use agent_promotion::approval::Provenance;
+    use agent_promotion::policy::ChangeClass;
+    use agent_promotion::proposal::Proposal;
+
+    let policy = service.gate_policy.id.clone();
+    let proposal = Proposal {
+        id: HashId::from_sha256([9; 32]),
+        candidate: HashId::from_sha256([2; 32]),
+        baseline: Some(HashId::from_sha256([1; 32])),
+        exposure: Exposure::Front,
+        class: ChangeClass::SchemaChange,
+        population: agent_contracts::types::Population {
+            id: "pop-1".into(),
+            kind: "text".into(),
+            level: 0,
+            shard: SHARD.into(),
+        },
+        rollout: RolloutPlan {
+            stages: vec![],
+            previous: None,
+            drain: Drain {
+                max_drain_ms: 0,
+                session_pin_ttl_ms: 0,
+            },
+            on_breach: OnBreach::Rollback,
+        },
+        policy: policy.clone(),
+        created: NOW + 7_000,
+        functions: vec!["answer".into()],
+    };
+    let id = proposal.id.as_str().to_owned();
+    service.promotions.enqueue(
+        proposal,
+        Provenance {
+            produced_by: Some("optimizer:o-1".into()),
+            gated_by: vec!["system:gates".into()],
+        },
+    );
+    let first = service.gate_policy.gates_for(ChangeClass::SchemaChange)[0];
+    service
+        .promotions
+        .record_gate(
+            &id,
+            GateResult {
+                proposal: HashId::from_sha256([9; 32]),
+                gate: first.as_str().to_owned(),
+                result: GateVerdict::Pass,
+                statistic: Some(0.91),
+                threshold: Some(0.9),
+                n: Some(240),
+                seed: Some(7),
+                policy,
+                evidence: vec![HashId::from_sha256([5; 32])],
+            },
+            false,
+        )
+        .expect("the entry is on the queue");
+    id
+}
+
+/// The thirteen bodies the browser tier mocks, taken from one service driven to a
 /// state an operator could actually be looking at.
 #[tokio::test]
 async fn the_web_fixtures_are_what_the_service_serves() {
@@ -367,6 +442,18 @@ async fn the_web_fixtures_are_what_the_service_serves() {
     );
     // Empty, honestly: the dev profile runs no search, so nothing proposes.
     check("promotions", &read(&mut service, "/promotions"));
+    // One promotion, whole. The queue above stays empty because nothing on a dev
+    // node proposes; this one is put on the queue through `Promotions`' own API and
+    // then read over HTTP, so the body is the service's and only the state is the
+    // test's. It is the shape the detail view decides on, and the three things that
+    // view cannot be built without are all in it: a gate that passed, the gates the
+    // class requires that nothing has run, and the provenance `four_eyes` is
+    // compared against.
+    let promotion = a_queued_proposal(&mut service);
+    check(
+        "promotion",
+        &read(&mut service, &format!("/promotions/{promotion}")),
+    );
     check("policy", &read(&mut service, "/policy"));
     // Empty, honestly: this route serves settled ledger lines and soft-cap
     // alerts, and nothing has finished running. The cap set above is on no

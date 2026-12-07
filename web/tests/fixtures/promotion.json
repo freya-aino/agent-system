@@ -1,0 +1,89 @@
+{
+  "baseline": "sha256:0101010101010101010101010101010101010101010101010101010101010101",
+  "blocked_by": [
+    "not promotable: gate non_inferiority has no result under policy sha256:ba891a803db88050398db02516cd222d60987668de29748a4cd237baa4a2e5c2",
+    "not promotable: 0 human approval(s) of schema_change; the policy asks for 2"
+  ],
+  "build_requested": null,
+  "candidate": "sha256:0202020202020202020202020202020202020202020202020202020202020202",
+  "class": "schema_change",
+  "created": 1700000007000,
+  "decisions": [],
+  "effect": [
+    {
+      "gate": "stability",
+      "n": 240,
+      "result": "pass",
+      "statistic": 0.91,
+      "threshold": 0.9
+    },
+    {
+      "gate": "non_inferiority",
+      "n": null,
+      "result": null,
+      "statistic": null,
+      "threshold": null
+    },
+    {
+      "gate": "robustness",
+      "n": null,
+      "result": null,
+      "statistic": null,
+      "threshold": null
+    },
+    {
+      "gate": "service_validity",
+      "n": null,
+      "result": null,
+      "statistic": null,
+      "threshold": null
+    },
+    {
+      "gate": "budget",
+      "n": null,
+      "result": null,
+      "statistic": null,
+      "threshold": null
+    },
+    {
+      "gate": "zone_cleanliness",
+      "n": null,
+      "result": null,
+      "statistic": null,
+      "threshold": null
+    }
+  ],
+  "exposure": "front",
+  "four_eyes": true,
+  "functions": [
+    "answer"
+  ],
+  "gate_policy": {
+    "id": "sha256:ba891a803db88050398db02516cd222d60987668de29748a4cd237baa4a2e5c2",
+    "version": "1.0.0"
+  },
+  "inbound": [
+    {
+      "evidence": [
+        "sha256:0505050505050505050505050505050505050505050505050505050505050505"
+      ],
+      "gate": "stability",
+      "n": 240,
+      "policy": "sha256:ba891a803db88050398db02516cd222d60987668de29748a4cd237baa4a2e5c2",
+      "proposal": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+      "result": "pass",
+      "seed": 7,
+      "statistic": 0.91,
+      "threshold": 0.9
+    }
+  ],
+  "live": [],
+  "mirror_share": 1.0,
+  "proposal": "sha256:0909090909090909090909090909090909090909090909090909090909090909",
+  "provenance": {
+    "gated_by": [
+      "system:gates"
+    ],
+    "produced_by": "optimizer:o-1"
+  }
+}
