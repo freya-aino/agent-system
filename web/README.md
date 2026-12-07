@@ -46,7 +46,6 @@ that only the dev proxy was making work. It needs a built `dist/` and a running
 | View | Route | What it answers |
 |---|---|---|
 | Overview | `#/` | What needs me, right now? Every tile is a read and a deep link; nothing on it mutates. |
-| Served surface | `#/served` | What can the outside world actually call, per protocol, against which schemas? |
 | Live members | `#/members` | Which members are serving, which candidates are being measured on the live system, and what is each one's fitness **with `n`**? |
 | Promotions | `#/promotions` | What is waiting to be incorporated, on what evidence (live versus inbound), and what is still blocking it? |
 | Allocation | `#/allocation` | What shares and bounds are in force, what would change, who signed it, and which instances have picked it up? |
@@ -66,8 +65,12 @@ router would need the service's route table changed for the sake of the URL bar,
 the fragment never reaches the service.
 
 Operations answers three of the inventory's routes because it is still one page
-holding Experiments, Budgets and Safety. Splitting it is part of porting the six old
-views off `Fetch.svelte`.
+holding Experiments, Budgets and Safety. Splitting it is part of porting it off
+`Fetch.svelte`, which it and Promotions are the last two views on. The rest read
+through `lib/stores/resource.js` and render in `lib/components/Panel.svelte`, which
+is what makes rule 4's sentence a component rather than a convention: the panel
+renders `Projection` after its body, so a view cannot show a figure without showing
+what the figure is and when it was read.
 
 ## Rules this UI follows
 

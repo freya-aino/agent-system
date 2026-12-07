@@ -49,6 +49,6 @@
     color: var(--bad);
   }
   .muted {
-    color: var(--muted);
+    color: var(--fg-3);
   }
 </style>

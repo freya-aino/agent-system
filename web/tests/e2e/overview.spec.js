@@ -18,7 +18,6 @@ const PANELS = [
   'Queue',
   'Capacity',
   'Live members',
-  'Served surface',
   'Allocation',
   'This node',
 ]
@@ -84,12 +83,12 @@ test('the view sends no mutation at all', async ({ page }) => {
   expect(sent).toEqual([])
 })
 
-test('Served, Live members and Capacity are three readings of one /deployments fetch', async ({
+test('Live members and Capacity are two readings of one /deployments fetch', async ({
   page,
 }) => {
-  // `GET /deployments` answers full `DeploymentView`s — members, functions and the
-  // capacity ring. Three polls of the same bytes would buy three different `as of`
-  // times for one answer, and the panels would disagree about the same deployment.
+  // `GET /deployments` answers full `DeploymentView`s — members and the capacity
+  // ring. Two polls of the same bytes would buy two different `as of` times for one
+  // answer, and the panels would disagree about the same deployment.
   let reads = 0
   await mockS1(page, { token: TOKENS.admin })
   await page.route('**/deployments', async (route) => {
@@ -99,7 +98,6 @@ test('Served, Live members and Capacity are three readings of one /deployments f
   await page.goto('/')
   await expect(panel(page, 'Capacity')).toContainText('p99')
   await expect(panel(page, 'Live members')).toContainText('serving')
-  await expect(panel(page, 'Served surface')).toBeVisible()
   expect(reads).toBe(1)
 })
 

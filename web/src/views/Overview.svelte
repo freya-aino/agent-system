@@ -8,11 +8,17 @@
   // the evidence the act requires, and the four acts each have a page that shows
   // that evidence.
   //
-  // `GET /deployments` already answers full `DeploymentView`s — instances, members,
-  // functions and the 240-sample capacity ring. Capacity, Live members and Served
-  // surface are therefore three readings of **one** resource, not three polls of
-  // the same bytes: the service folds them from one projection and a second request
-  // would only buy three different `as of` times for one answer.
+  // `GET /deployments` already answers full `DeploymentView`s — instances, members
+  // and the 240-sample capacity ring. Capacity and Live members are therefore two
+  // readings of **one** resource, not two polls of the same bytes: the service folds
+  // them from one projection and a second request would only buy two different
+  // `as of` times for one answer.
+  //
+  // There is no third reading. The Served surface panel counted `functions` across
+  // the fleet, and that array is empty in every running S1 — nothing publishes a
+  // bundle to derive a surface from (`SPEC.md`: the Served surface view is
+  // withdrawn). The panel said so in prose, which still put a tile on the landing
+  // page for a question this system cannot answer.
   //
   // Not said here: a search that has spent its budget. The shell says it once, in
   // the header, because it is true of the node and it explains Campaigns and
@@ -298,7 +304,7 @@
     <p class="to"><Link to="/experiments">Operations — the queue per shard, and the experiments feeding it</Link></p>
   </Panel>
 
-  <!-- 5, 6, 7. Three readings of the one `/deployments` fold. -->
+  <!-- 5, 6. Two readings of the one `/deployments` fold. -->
   <Panel
     title="Capacity"
     state={$fleet}
@@ -400,42 +406,7 @@
     <p class="to"><Link to="/members">Live members — each one's fitness, with its <code>n</code></Link></p>
   </Panel>
 
-  <Panel
-    title="Served surface"
-    state={$fleet}
-    act="read /deployments"
-    retry={fleet.reload}
-    let:data
-  >
-    {@const advertised = (data.deployments ?? []).reduce(
-      (total, deployment) => total + (deployment.functions ?? []).length,
-      0,
-    )}
-    {#if !advertised}
-      <p class="figure"><strong>—</strong><span class="cap">no function is advertised</span></p>
-      <!-- A known gap, named rather than papered over: `Projections::set_surface`
-           has no caller outside a test, so this read is empty in every running S1
-           whatever the deployment actually serves. -->
-      <p class="said">
-        <code>Projections::set_surface</code> has no caller outside a test, so no
-        running S1 fills this projection. The surface a caller reaches is not zero
-        functions; it is unknown from here.
-      </p>
-    {:else}
-      <p class="figure">
-        <strong>{advertised}</strong>
-        <span class="cap">
-          function{advertised === 1 ? '' : 's'} across {data.deployments.length} deployment{data
-            .deployments.length === 1
-            ? ''
-            : 's'}
-        </span>
-      </p>
-    {/if}
-    <p class="to"><Link to="/served">Served surface — every function, per protocol, with its schemas</Link></p>
-  </Panel>
-
-  <!-- 8. Allocation: the second act, and the only one whose effect is a pull. -->
+  <!-- 7. Allocation: the second act, and the only one whose effect is a pull. -->
   <Panel
     title="Allocation"
     state={$allocation}
@@ -491,7 +462,7 @@
     <p class="to"><Link to="/allocation">Allocation — the diff against what is in force, and who signs</Link></p>
   </Panel>
 
-  <!-- 9. The node itself. Last, because it is the panel that is usually boring, and
+  <!-- 8. The node itself. Last, because it is the panel that is usually boring, and
        the two things on it that are not — four-eyes off, a scrub violation — are
        both configuration rather than events. -->
   <Panel
@@ -551,10 +522,11 @@
     font-size: var(--t-sm);
   }
 
-  /* Three columns, fixed rather than `auto-fill`. Nine panels divide into three
-     rows of three; letting the count follow the window left one panel alone on a
-     row of four at desk width, which reads as the last one being different. Panels
-     are equal weight on purpose — triage is reading all nine, not drilling into one. */
+  /* Three columns, fixed rather than `auto-fill`. Eight panels since Served surface
+     was withdrawn, so the last row holds two; letting the count follow the window
+     instead left one panel alone on a row of four at desk width, which reads as the
+     last one being different. Panels are equal weight on purpose — triage is reading
+     all eight, not drilling into one. */
   .tiles {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -5,6 +5,12 @@
   // `n` is not optional here: the component refuses to render without it rather
   // than drawing a confident-looking bar over nothing. That refusal is the point —
   // it makes an under-evidenced comparison impossible to show by accident.
+  //
+  // The `n` and the interval are the annotation on the mean, and they asked for
+  // `--muted`, which `lib/tokens.css` does not define. That declaration is invalid
+  // at computed-value time and inherits, so both rendered at the mean's own `--fg`
+  // strength: the qualification read as part of the measurement, which is the one
+  // thing this component exists to prevent. `--fg-3` is the recessive text role.
   /** @type {{ mean?: number, n?: number, bootstrap_ci?: { lo: number, hi: number } } | null} */
   export let distribution = null
   /** @type {number | null} */
@@ -36,11 +42,11 @@
     white-space: nowrap;
   }
   .ci {
-    color: var(--muted);
+    color: var(--fg-3);
     margin-left: 0.3em;
   }
   .n {
-    color: var(--muted);
+    color: var(--fg-3);
     margin-left: 0.4em;
     font-size: 0.85em;
   }
@@ -51,7 +57,7 @@
     font-weight: 600;
   }
   .missing {
-    color: var(--muted);
+    color: var(--fg-3);
     font-style: italic;
   }
 </style>

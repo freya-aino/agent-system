@@ -94,6 +94,30 @@ export function experimentsInEveryState() {
   }
 }
 
+/**
+ * The golden fleet, with `change` applied to each member of each deployment.
+ *
+ * Live members and Capacity read **one** resource: `GET /deployments` answers full
+ * `DeploymentView`s, members included
+ * (`crates/s1/src/readmodel.rs`). So a case about a member is composed here, in the
+ * deployment that holds it — overriding `/deployments/{root}/members` would compose
+ * a case against a route no view calls any more, and the test would pass while the
+ * page showed the golden figures.
+ *
+ * @param {(member: any) => any} change
+ * @param {{bundle?: string}} [over] Fields to replace on each deployment.
+ */
+export function fleetWithMembers(change, over = {}) {
+  const golden = fixture('deployments')
+  return {
+    deployments: golden.deployments.map((deployment) => ({
+      ...deployment,
+      ...over,
+      members: deployment.members.map((member) => ({ ...member, ...change(member) })),
+    })),
+  }
+}
+
 /** The service's uniform error body. `retryable` is the service's word, not ours. */
 export function refusal(code, detail, retryable, needs) {
   const error = { code, detail, retryable }
@@ -196,6 +220,21 @@ export async function mockS1(page, options = {}) {
       }),
     )
   })
+  // Drain edits the policy *draft* and answers it back with the diff, which is why
+  // the UI can say the edit is not in force. The shape is `drain_member`'s
+  // (`crates/s1/src/service.rs`).
+  await page.route('**/deployments/*/drain', (route) =>
+    route.fulfill(
+      json({
+        draft: null,
+        diff: [],
+        next: 'issue the policy with POST /policy; S2 pulls it on its next feed interval',
+      }),
+    ),
+  )
+  await page.route('**/policy/auto-incorporate', (route) =>
+    route.fulfill(json({ change_class: 'cohort_admission', enabled: true })),
+  )
   await page.route('**/killswitch', async (route) => {
     if (route.request().method() === 'GET') return route.fallback()
     await route.fulfill(json({ id: 'ks-b' }))

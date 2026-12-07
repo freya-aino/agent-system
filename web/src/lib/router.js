@@ -18,7 +18,6 @@ import { readable } from 'svelte/store'
 /** The table. Each pattern's `:name` segments become `params`. */
 export const routes = [
   { name: 'overview', pattern: '/' },
-  { name: 'served', pattern: '/served' },
   { name: 'members', pattern: '/members' },
   { name: 'archive', pattern: '/archive' },
   { name: 'campaigns', pattern: '/campaigns' },

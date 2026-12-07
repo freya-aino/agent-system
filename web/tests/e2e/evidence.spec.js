@@ -9,21 +9,22 @@
 // The golden fixtures are the schema; each case below is composed out of one, since
 // a well-evidenced dev fixture has none of these absences in it. The shapes are the
 // service's, the absences are the test's.
+//
+// The cases are composed into `/deployments` and not into
+// `/deployments/{root}/members`, because that is the resource Live members reads: one
+// `GET /deployments` answers the members along with the functions and the capacity
+// ring. A case built against the other route would leave the page on the golden
+// figures and the test would pass anyway.
 import { expect, test } from '@playwright/test'
-import { fixture, mockS1, openView } from '../support/s1.js'
+import { fixture, fleetWithMembers, mockS1, openView } from '../support/s1.js'
 
-const golden = fixture('members')
-const FRONT = golden.members.find((m) => m.exposure === 'front').member
-const INTERNAL = golden.members.find((m) => m.exposure !== 'front').member
+const golden = fixture('deployments').deployments[0].members
+const FRONT = golden.find((m) => m.exposure === 'front').member
+const INTERNAL = golden.find((m) => m.exposure !== 'front').member
 
-/** The golden members, with `change` applied to the internal cohort's member. */
-function members(change) {
-  return {
-    members: golden.members.map((member) =>
-      member.exposure === 'front' ? member : { ...member, ...change(member) },
-    ),
-  }
-}
+/** The golden fleet, with `change` applied to the internal cohort's member. */
+const members = (change) =>
+  fleetWithMembers((member) => (member.exposure === 'front' ? {} : change(member)))
 
 /** The table row for one member, found by the full hash in its title. */
 function memberRow(page, hash) {
@@ -36,7 +37,7 @@ test('a live fitness with no n renders "no evidence", never a number', async ({ 
   const noEvidence = members((member) => ({
     fitness: member.fitness.map((record) => ({ ...record, n: null, distribution: null })),
   }))
-  await mockS1(page, { members: noEvidence })
+  await mockS1(page, { deployments: noEvidence })
   await openView(page, 'members')
 
   const row = memberRow(page, INTERNAL)
@@ -72,7 +73,7 @@ test('an n below twenty is marked, so confidence tracks the evidence', async ({ 
       distribution: { ...record.distribution, n: 7 },
     })),
   }))
-  await mockS1(page, { members: thin })
+  await mockS1(page, { deployments: thin })
   await openView(page, 'members')
 
   await expect(memberRow(page, INTERNAL).locator('.dist .n.thin')).toHaveText('n=7')
@@ -122,10 +123,8 @@ test('a withheld share and an unoccupied slot render absent, never as 0%', async
   // A row withheld under the k-anonymity floor arrives with its figures missing,
   // which is `obs::scrub`'s suppression semantics. Zero per cent of traffic and
   // "we are not telling you" are different facts about a member.
-  const withheld = {
-    members: golden.members.map((member) => ({ ...member, slot: null, share: null })),
-  }
-  await mockS1(page, { members: withheld })
+  const withheld = fleetWithMembers(() => ({ slot: null, share: null }))
+  await mockS1(page, { deployments: withheld })
   await openView(page, 'members')
 
   const row = memberRow(page, FRONT)
@@ -144,10 +143,10 @@ test('with every numeric field nulled, no bare numeral is rendered anywhere', as
   // digit-free on purpose: an identifier is not a figure, and a test that could not
   // tell them apart would prove nothing.
   const hash = (letter) => `sha256:${letter.repeat(64)}`
-  const nulled = {
-    members: golden.members.map((member, index) => ({
-      ...member,
-      member: hash(index === 0 ? 'a' : 'b'),
+  let next = 0
+  const nulled = fleetWithMembers(
+    (member) => ({
+      member: hash(next++ === 0 ? 'a' : 'b'),
       slot: null,
       share: null,
       requests_by_class: {},
@@ -157,14 +156,21 @@ test('with every numeric field nulled, no bare numeral is rendered anywhere', as
         n: null,
         distribution: null,
       })),
-    })),
-  }
-  await mockS1(page, { members: nulled })
+    }),
+    { bundle: hash('d') },
+  )
+  await mockS1(page, { deployments: nulled })
   await openView(page, 'members')
 
   await expect(page.locator('main .missing').first()).toBeVisible()
-  // Scoped to `main`: the feed indicator reports the log cursor, which is a
-  // sequence and not a measurement of anything.
-  const rendered = await page.locator('main').innerText()
+  // Scoped to `main`, and with the projection line taken out of it: the feed
+  // indicator reports the log cursor and every panel reports when it was read, and
+  // neither is a measurement of the subject. Rule 4 requires that timestamp; rule 1
+  // is about the figures beside it.
+  const rendered = await page.locator('main').evaluate((main) => {
+    const copy = main.cloneNode(true)
+    for (const line of copy.querySelectorAll('.projection')) line.remove()
+    return copy.innerText
+  })
   expect(rendered).not.toMatch(/[0-9]/)
 })

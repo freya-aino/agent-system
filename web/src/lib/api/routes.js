@@ -113,9 +113,21 @@ export const drainMember = (root, body = {}) =>
 
 export const putPolicy = (deployments, capacity) =>
   mutate('/policy', 'policy', { deployments, capacity })
-/** Whether an approved proposal incorporates itself. An admin act, logged as one. */
-export const setAutoIncorporate = (enabled) =>
-  mutate('/policy/auto-incorporate', 'auto-incorporate', { enabled })
+/**
+ * Whether an approved proposal incorporates itself. An admin act, logged as one.
+ *
+ * The switch is **per change class**: `set_auto_incorporate`
+ * (`crates/s1/src/service.rs`) refuses a body without `change_class` with a 400, so
+ * this took an argument it could not satisfy for as long as nothing called it. The
+ * intent carries the class too — turning it on for `cohort_admission` and for
+ * `router_replacement` are two decisions, and one idempotency key would let the
+ * second be answered with the first's stored result.
+ */
+export const setAutoIncorporate = (changeClass, enabled) =>
+  mutate('/policy/auto-incorporate', `auto-incorporate:${changeClass}`, {
+    change_class: changeClass,
+    enabled,
+  })
 
 export const engageKillSwitch = (scope, mode, reason) =>
   mutate('/killswitch', 'killswitch', { ...scope, mode, reason })
