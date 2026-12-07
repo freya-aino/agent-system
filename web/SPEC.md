@@ -150,10 +150,13 @@ What would restore it is in `crates/s1/src/readmodel.rs`, on `set_surface` and o
 `#[ignore]`d `the_served_surface_comes_from_a_bundle_the_system_published`. Until
 then the question belongs to `docs/roadmap.md`, not to a tab.
 
-**Still to remove**, and owned by whoever holds `web/` this wave:
-`web/src/views/Served.svelte`, its `served` entry in `web/src/lib/router.js` and
-`web/src/App.svelte`, its row in `web/README.md`'s view table, and the `['served',
-'Served surface']` case in `web/tests/e2e/shell.spec.js`. `GET
+**Removed**: `web/src/views/Served.svelte`, its `served` entry in
+`web/src/lib/router.js` and `web/src/App.svelte`, its row in `web/README.md`'s view
+table, the `['served', 'Served surface']` case in `web/tests/e2e/shell.spec.js` — and
+the Served surface panel on `web/src/views/Overview.svelte`, which the list above
+missed. That panel counted `functions` across the fleet and said in prose that
+`set_surface` has no caller, which is accurate and still spent a tile on the triage
+view for a question nothing can answer. `GET
 /deployments/{root}/functions` stays routed: the route table is pinned by
 `the_document_covers_exactly_the_routes_the_router_serves`, and removing a route is a
 separate change in `crates/s1/src/api.rs`.
