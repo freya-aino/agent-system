@@ -23,6 +23,9 @@
   import Overview from './views/Overview.svelte'
   import Swarms from './views/Swarms.svelte'
   import Promotions from './views/Promotions.svelte'
+  import PromotionDetail from './views/PromotionDetail.svelte'
+  import Lineage from './views/Lineage.svelte'
+  import Unit from './views/Unit.svelte'
   import Allocation from './views/Allocation.svelte'
   import Capacity from './views/Capacity.svelte'
   import Operations from './views/Operations.svelte'
@@ -46,6 +49,12 @@
     archive: Archive,
     campaigns: Campaigns,
     promotions: Promotions,
+    // The first act's own page. `promotions` is triage; this is where approve and
+    // reject live, because the evidence they require is on `GET /promotions/{id}`
+    // and not on the queue.
+    promotion: PromotionDetail,
+    lineage: Lineage,
+    unit: Unit,
     allocation: Allocation,
     capacity: Capacity,
     experiments: Operations,

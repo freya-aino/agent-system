@@ -21,41 +21,40 @@
 import { expect, test } from '@playwright/test'
 import { FEED, fixture, mockS1, openView, openFeed } from '../support/s1.js'
 
-// Every panel a view renders, with the heading that identifies it. `ported` is
-// whether the view is on `Panel`; `whole` is false where the heading carries the
-// panel's subject after it, as Capacity's does — one plate per deployment.
+// Every panel a view renders, with the heading that identifies it. `folds` marks
+// the ones whose view reads through `stores/resource.js` and renders
+// `lib/components/Projection.svelte`; the rest are still on `Fetch.svelte`, the one
+// place that knows when a load returned and does not pass the moment to its slot.
+//
+// A view still on `Fetch.svelte` gets its test anyway, and the `fixme` names what
+// is in the way: a recorded failing expectation is worth more than one not written.
 const PANELS = [
-  { view: 'members', heading: 'Serving', ported: true },
-  { view: 'members', heading: 'Internal cohort', ported: true },
-  { view: 'promotions', heading: 'Promotion queue', ported: false },
-  { view: 'allocation', heading: 'In force', ported: true },
-  { view: 'capacity', heading: 'Capacity and latency', ported: true, whole: false },
-  { view: 'experiments', heading: 'Queue', ported: false },
-  { view: 'experiments', heading: 'Budgets', ported: false },
+  { view: 'members', heading: 'Serving', folds: true },
+  { view: 'members', heading: 'Internal cohort', folds: true },
+  { view: 'promotions', heading: 'Waiting on a decision', folds: true },
+  { view: `/promotions/${fixture('promotion').proposal}`, heading: 'Every gate the class requires', folds: true },
+  { view: 'allocation', heading: 'In force', folds: true },
+  { view: 'capacity', heading: 'Capacity and latency', folds: true },
+  { view: 'experiments', heading: 'Queue' },
+  { view: 'experiments', heading: 'Budgets' },
 ]
 
 for (const panel of PANELS) {
-  // A view still on `Fetch.svelte` gets its test anyway, and the `fixme` names what
-  // is in the way. A recorded failing expectation is worth more than one not
-  // written.
-  const declare = panel.ported ? test : test.fixme
-
-  declare(
+  ;(panel.folds ? test : test.fixme)(
     `the ${panel.view} · ${panel.heading} panel says it is a fold of the log and when it was read`,
     async ({ page }) => {
-      // Missing, where this is a `fixme`: `views/Promotions.svelte` and
-      // `views/Operations.svelte` are on `Fetch.svelte`, which does not pass the
-      // moment a load returned to its slot, so neither view can state the age.
+      // Missing, where this is a `fixme`: `views/Operations.svelte` is on
+      // `Fetch.svelte`, which does not pass the moment a load returned to its
+      // slot, so the view cannot state the age.
       await mockS1(page)
       await openView(page, panel.view)
-      const section = page.locator('section.panel').filter({
-        has: page.getByRole('heading', {
-          level: 2,
-          name: panel.heading,
-          exact: panel.whole ?? true,
-        }),
-      })
-      await expect(section.first()).toContainText(/a fold of .*· as of /)
+      const section = page
+        .locator('main section, main')
+        .filter({ hasText: panel.heading })
+        .first()
+      // The wording `Projection.svelte` renders. The clause order is the
+      // component's: what the fold is of, then when it was read.
+      await expect(section).toContainText(/a fold of .*· as of /)
     },
   )
 }
@@ -135,5 +134,5 @@ test('the promotion queue distinguishes an empty queue from a stopped search', a
   await mockS1(page, { promotions: fixture('promotions') })
   await openView(page, 'promotions')
 
-  await expect(page.getByText(/Nothing is waiting\. The search keeps running regardless\./)).toBeVisible()
+  await expect(page.getByText(/Nothing is waiting\. The search keeps running regardless/)).toBeVisible()
 })

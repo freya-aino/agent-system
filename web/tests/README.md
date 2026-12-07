@@ -43,6 +43,9 @@ on purpose, and a running system produces almost none of them on demand.
 | `overview.spec.js` | The landing view. No mutation leaves it, every tile deep-links, one `/deployments` fetch feeds three panels, and an empty read is absent with a reason rather than a zero. |
 | `campaigns.spec.js` | Every value figure with its `slices.n`, the baseline comparison absent with the reason nothing appends one, a trained policy never implied, a checkpoint that does not verify as a refusal rather than an absence, and the `unreadable` count on screen. |
 | `audit.spec.js` | The URL is the saved query; the window says it is a window and the history carries the log head; `lagged` is a boundary row that stays until acknowledged; `ignored` is named; a filter the ring cannot evaluate points at the route that can. |
+| `promotion-detail.spec.js` | The first of the four acts. Live and inbound evidence apart, each statistic with its `n`, a thin `n` marked in a channel that is not hue, `blocked_by` as the service worded it, who proposed it — and the proposer's own Approve still live and still sent. |
+| `lineage.spec.js` | Rule 7 upward and downward. The lineage parent is not drawn like a recombination parent, the depth-1 read says it is depth 1, and a childless Unit is absent rather than zero. |
+| `unit.spec.js` | Rule 2. No payload view for any role including admin, said rather than omitted, and every hash on the page links on. |
 
 Fixtures in `fixtures/*.json` are **golden**: a Rust test generates them from the
 service's own types and overwrites them. Any file still carrying a `_note` is a
@@ -60,17 +63,28 @@ below), so the promotion queue is empty there too.
 A test that records a rule the UI cannot satisfy yet is marked `test.fixme` with one
 line naming what is missing. A failing expectation recorded is worth more than a test
 quietly not written. As of this writing that is: the `code`, status and `needs` of a
-refused **mutation** (`Refusal.svelte` renders all three; no view passes a mutation's
-error to it yet), a retry on a retryable mutation, and the "a fold of the log, as of
-…" line on the six views still reading through `Fetch.svelte` — the only place that
-knows when a load returned, and it does not pass the moment to its slot. Archive,
-Overview, Campaigns and Audit read through `stores/resource.js` and
+refused **mutation**, and a retry on a retryable one, for every control except
+approve and reject — `PromotionDetail.svelte` hands its mutation's error to
+`Refusal.svelte` and offers the retry where the service said `retryable`, which is
+why those rows are tests now; the rest still print `error.message`. And the "a fold
+of the log, as of …" line on the views still reading through `Fetch.svelte` — the
+only place that knows when a load returned, and it does not pass the moment to its
+slot. Archive, Overview, Campaigns, Audit, Promotions, Live members, Allocation,
+Capacity and the three per-subject views read through `stores/resource.js` and
 `components/Panel.svelte` instead, and are held to that line as passing tests rather
-than recorded ones; the port off `Fetch.svelte` is what the rest are waiting on.
+than recorded ones — `projection.spec.js` marks those rows `folds`. Only
+`Operations.svelte` is still waiting on the port.
 
 One recorded expectation came off that list: the live window now says it is a
 1000-event window before it has fallen behind, which is the only moment saying so is
 useful. It is a passing test in `projection.spec.js`.
+
+Two reads have no golden file and cannot have one yet: `/lineages/{root}` and
+`/units/{hash}` are served by the HTTP layer out of C4 rather than by
+`Service::handle`, which is the entry the generator drives, so a golden body needs
+the binary up against a store holding objects and genealogy edges — the same thing
+the `@live` tier is waiting on. `support/s1.js` composes those two from the Rust
+types, in one place, and says so.
 
 ## The live tier, and what it can actually assert
 
@@ -133,6 +147,19 @@ by `Principal::authorize` comparing `Role::Viewer` against
 `Action::EngageKillSwitch`, and that is the one thing the mocked tier cannot
 check — everywhere else a 403 says what the test's author wanted it to say. It also
 leaves the node as it found it, because a refused mutation changed nothing.
+
+**Every `goto` here uses the router table's own pattern**, leading slash and all:
+`#/members`, `#/experiments`. `#swarms` and `#operations` worked only while the
+shell sliced the hash and fell through a `?? views[0]`, so after the table was
+adopted two of these tests navigated to `Unrouted` and asserted against a page that
+was not the one they named.
+
+**The tier is the only place one class of bug is visible.** The mocked tier answers
+by URL pattern and never sends the request, so a path the real service would refuse
+passes there. That is how `sha256%3A…` — `routes.js` percent-encodes the hash and
+S1 matched the raw request target — went unseen until a live run, and why there is a
+test taking a hash off the archive page and following it into the Unit and Lineage
+views.
 
 Three things to know before blaming a flake on the tier.
 

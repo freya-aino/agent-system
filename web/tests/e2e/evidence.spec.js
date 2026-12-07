@@ -81,40 +81,48 @@ test('an n below twenty is marked, so confidence tracks the evidence', async ({ 
   await expect(memberRow(page, FRONT).locator('.dist .n.thin')).toHaveCount(0)
 })
 
+// The gate table is on the promotion's own page now, not on the queue. The queue
+// route serves counts and the detail route serves the gates, and the two controls
+// that incorporate a candidate moved to the page that holds the evidence — so these
+// two read `#/promotions/<id>` rather than the list.
+const promotion = fixture('promotion')
+
 test('a gate with no result is a row, not a vanishing', async ({ page }) => {
   await mockS1(page)
-  await openView(page, 'promotions')
+  await openView(page, `/promotions/${promotion.proposal}`)
 
-  const gates = page.locator('table.effect').first().locator('tbody tr')
-  // Three gates, one of which nothing has run. A panel showing only the gates that
+  const gates = page.locator('.gates tbody tr')
+  // One row per gate the class requires. A panel showing only the gates that
   // answered would show a pass beside a "blocked by" line nobody could reconcile
-  // with it — and the gate with no result is precisely why the verdict is
+  // with it — and the gates with no result are precisely why the verdict is
   // inconclusive.
-  await expect(gates).toHaveCount(3)
-  const cost = gates.filter({ hasText: 'cost' })
-  await expect(cost).toHaveCount(1)
-  await expect(cost).toContainText('not run')
-  await expect(page.getByText('blocked by: cost: no result')).toBeVisible()
+  await expect(gates).toHaveCount(promotion.effect.length)
+  const unrun = promotion.effect.filter((gate) => gate.result == null)
+  expect(unrun.length).toBeGreaterThan(0)
+  for (const gate of unrun) {
+    const row = gates.filter({ has: page.locator(`td code:text-is("${gate.gate}")`) })
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText('nothing has run')
+  }
+  for (const reason of promotion.blocked_by) {
+    await expect(page.locator('.verdict')).toContainText(reason)
+  }
 })
 
 test('a gate with no result shows no statistic and no threshold, not zeros', async ({
   page,
 }) => {
   await mockS1(page)
-  await openView(page, 'promotions')
+  await openView(page, `/promotions/${promotion.proposal}`)
 
-  const cost = page
-    .locator('table.effect')
-    .first()
-    .locator('tbody tr')
-    .filter({ hasText: 'cost' })
-  const cells = await cost.locator('td').allInnerTexts()
-  // `statistic`, `threshold` and `n`: absent with a reason, and nowhere a 0.000
-  // that would read as a measured cost of nothing.
-  expect(cells[2].trim()).toBe('—')
-  expect(cells[3].trim()).toBe('—')
-  expect(cells[4].trim()).toBe('no evidence')
-  expect(cells.join(' ')).not.toMatch(/\b0(\.0+)?\b/)
+  const unrun = promotion.effect.find((gate) => gate.result == null)
+  const row = page
+    .locator('.gates tbody tr')
+    .filter({ has: page.locator(`td code:text-is("${unrun.gate}")`) })
+  // Both evidence sides: absent with a reason, and nowhere a 0.000 that would read
+  // as a measured statistic of nothing.
+  await expect(row.getByText('no result on this evidence')).toHaveCount(2)
+  expect(await row.innerText()).not.toMatch(/\b0(\.0+)?\b/)
 })
 
 test('a withheld share and an unoccupied slot render absent, never as 0%', async ({
