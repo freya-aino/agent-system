@@ -65,6 +65,14 @@ pub enum Route {
     /// file's own string literals to enumerate the router.
     ListCampaigns,
     GetCampaign(String),
+    /// The RL policy this shard's log names: the checkpoint, verified against the
+    /// hash that named it, and whether this node runs under one.
+    ///
+    /// **Served outside the dispatcher**, like [`Route::GetUnit`]: the fold yields a
+    /// hash and the bytes behind it are a store read, the store is async and a
+    /// handler is not. Admitted through `Service::admit_read`, so being served there
+    /// is a statement about who holds the store and not about who may read.
+    Rl,
     ListKillSwitches,
     EngageKillSwitch,
     ReleaseKillSwitch(String),
@@ -128,6 +136,8 @@ impl Route {
             ("GET", ["campaigns"]) => Route::ListCampaigns,
             ("GET", ["campaigns", id]) => Route::GetCampaign((*id).to_owned()),
 
+            ("GET", ["rl"]) => Route::Rl,
+
             ("GET", ["killswitch"]) => Route::ListKillSwitches,
             ("POST", ["killswitch"]) => Route::EngageKillSwitch,
             ("DELETE", ["killswitch", id]) => Route::ReleaseKillSwitch((*id).to_owned()),
@@ -165,6 +175,7 @@ impl Route {
             | Route::Archive
             | Route::ListCampaigns
             | Route::GetCampaign(_)
+            | Route::Rl
             | Route::ListKillSwitches
             | Route::Asset(_)
             | Route::Me
@@ -414,6 +425,7 @@ pub fn routes() -> Vec<(&'static str, &'static str, Route)> {
         ("get", "/archive", Route::Archive),
         ("get", "/campaigns", Route::ListCampaigns),
         ("get", "/campaigns/{id}", Route::GetCampaign(String::new())),
+        ("get", "/rl", Route::Rl),
         ("get", "/killswitch", Route::ListKillSwitches),
         ("post", "/killswitch", Route::EngageKillSwitch),
         (
@@ -628,6 +640,32 @@ mod tests {
             assert_eq!(admitted.idempotency_key, None, "a read carries no key");
             assert!(admitted.actor.is_some(), "every call is attributed");
         }
+    }
+
+    /// The policy route is a read, and `POST /rl` is nothing: a policy is trained by
+    /// a campaign under the shard's fence and checkpointed by the writer, so there is
+    /// no method here that sets one.
+    #[test]
+    fn the_policy_route_is_a_read_and_no_caller_sets_a_policy() {
+        assert_eq!(Route::parse("GET", "/rl"), Route::Rl);
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            assert_eq!(
+                Route::parse(method, "/rl"),
+                Route::NotFound,
+                "{method} /rl: a policy is what a campaign learned, not a value to set"
+            );
+        }
+        assert_eq!(Route::Rl.action(), Action::Read);
+        assert!(!Route::Rl.mutating());
+        assert!(
+            !Route::Rl.public(),
+            "a read served outside the dispatcher is still a read that needs a token"
+        );
+        assert_eq!(
+            admit(&Route::Rl, None, &json!({})).unwrap_err().status(),
+            401
+        );
+        assert!(admit(&Route::Rl, Some(&human(Role::Viewer)), &json!({})).is_ok());
     }
 
     #[test]

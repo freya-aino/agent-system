@@ -444,7 +444,12 @@ impl Service {
             // subject to this route table's rules. Reaching here means the HTTP
             // layer did not intercept them, which is a wiring bug rather than a
             // condition a caller can fix.
-            Route::GetLineage(_) | Route::GetUnit(_) => Err(S1Error::Internal {
+            // `Route::Rl` joins them for the same reason and with one more: the
+            // checkpoint's bytes have to be fetched and re-hashed against the id the
+            // log named, and a verification a handler could not perform would have to
+            // be reported as an absence — which is the one answer that route must
+            // not give for a policy that does not verify.
+            Route::GetLineage(_) | Route::GetUnit(_) | Route::Rl => Err(S1Error::Internal {
                 component: "api".to_owned(),
                 detail: "a store-served route reached the handler".to_owned(),
             }),
@@ -1691,6 +1696,10 @@ mod tests {
             Route::SubscribeEvents,
             Route::GetLineage("sha256:00".into()),
             Route::GetUnit("sha256:00".into()),
+            // The policy route joins them: its fold is a paged log read and the
+            // bytes behind the hash are a store read, so it is served by the HTTP
+            // layer and admitted here.
+            Route::Rl,
         ] {
             assert!(
                 service.admit_read(&route, None, 1_000).is_err(),
@@ -2779,6 +2788,36 @@ mod tests {
         }
         let allowed = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
         assert_eq!(allowed.status, 200, "{:?}", allowed.body);
+    }
+
+    /// `GET /rl` is refused before it reaches anything, with the uniform body — the
+    /// check is the route table's and happens in `handle`, not in the HTTP layer that
+    /// serves the route. And a request that *is* admitted and still arrives here is
+    /// a wiring bug rather than a condition a caller can fix, which is the answer it
+    /// gets.
+    #[test]
+    fn the_policy_route_refuses_a_tokenless_read_in_handle_and_is_served_elsewhere() {
+        let mut service = service();
+        let refused = service.handle("GET", "/rl", None, &json!({}), 1_000);
+        assert_eq!(refused.status, 401, "{:?}", refused.body);
+        assert_eq!(
+            refused.body["error"]["code"],
+            json!(agent_contracts::types::ErrorCode::Unauthorized)
+        );
+        assert_eq!(refused.body["error"]["retryable"], false);
+        assert!(refused.body["error"].get("needs").is_none());
+
+        let misrouted = service.handle("GET", "/rl", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(
+            misrouted.status, 500,
+            "the HTTP layer holds the store and serves this one: {:?}",
+            misrouted.body
+        );
+        assert_eq!(
+            misrouted.body["error"]["code"],
+            json!(agent_contracts::types::ErrorCode::InfraError),
+            "a store-served route reaching the dispatcher is the service's fault"
+        );
     }
 
     #[test]

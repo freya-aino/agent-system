@@ -147,6 +147,27 @@ pub async fn restore<B: Backend + 'static>(
     shard: &ShardId,
     features: Features,
 ) -> Result<Option<Learned>> {
+    let Some((_, checkpoint)) = current(log, shard).await? else {
+        return Ok(None);
+    };
+    let learned = Learned::restore(checkpoint, features).map_err(|e| meta("policy", e))?;
+    Ok(Some(learned))
+}
+
+/// The checkpoint the log names, fetched and verified, with the id that named it.
+///
+/// The paged fold [`restore`] used to do inline, shared with the read route so that
+/// "which checkpoint is current" has **one** definition. Two paged folds over the
+/// same kind would be two answers a page boundary could separate.
+///
+/// `Ok(None)` is the log naming no checkpoint. Everything else is an error, because
+/// the alternatives are all a policy presented as something it is not: bytes that do
+/// not parse, a policy that fails `Checkpoint::validate`, or bytes that re-encode to
+/// a hash other than the one the log named ([`load`]).
+pub async fn current<B: Backend + 'static>(
+    log: &StoreLog<B>,
+    shard: &ShardId,
+) -> Result<Option<(HashId, Checkpoint)>> {
     let mut named: Option<HashId> = None;
     let mut from = 0u64;
     loop {
@@ -164,8 +185,117 @@ pub async fn restore<B: Backend + 'static>(
         return Ok(None);
     };
     let checkpoint = load(log.store(), &id).await?;
-    let learned = Learned::restore(checkpoint, features).map_err(|e| meta("policy", e))?;
-    Ok(Some(learned))
+    Ok(Some((id, checkpoint)))
+}
+
+/// What `Route::Rl` serves: the policy this shard's log names, and whether this node
+/// is running under it.
+///
+/// **The two refusals stay visible rather than being smoothed into one answer.**
+///
+/// * **No checkpoint is `checkpoint: null`**, never a zeroed policy. A campaign
+///   naming `rl` is refused for want of a trained policy, and that refusal is only
+///   honest if nothing anywhere substitutes a fresh uniform one — including a route
+///   that would rather serve a row of zeroes than an absence (`web/SPEC.md`
+///   rule 6).
+/// * **A checkpoint that does not verify is an error**, not an absence: [`current`]
+///   returns the failure and the handler turns it into the refusal body. A log that
+///   names a policy whose bytes are not that policy is a broken deployment, and
+///   serving it as "no policy yet" would hide it behind a state that resolves on
+///   its own.
+///
+/// **`restored` is separate from `checkpoint`, and it is false.** A checkpoint in
+/// the log is not a policy this node is choosing under: `rl::restore` has no caller
+/// in `crates/s1/src`, so `campaign::method_for` is always handed `None` and a
+/// campaign naming `rl` is refused at start-up. One field for "the log holds a
+/// trained policy" and one for "this node runs under it" is what stops a reader
+/// inferring the second from the first.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PolicyState {
+    pub shard: ShardId,
+    /// When this read was taken. The state is a fold of the log, so it is only ever
+    /// as of a moment.
+    pub as_of: agent_contracts::types::Timestamp,
+    /// The checkpoint the log's last `rl_policy_checkpoint` names, verified against
+    /// the id that named it. `None` is the log naming none.
+    pub checkpoint: Option<PolicySummary>,
+    /// Why `checkpoint` is absent, where it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_absent: Option<&'static str>,
+    /// Whether this node is running under a restored policy.
+    pub restored: bool,
+    /// Why not, where it is not. [`crate::campaign::NO_POLICY`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_absent: Option<&'static str>,
+}
+
+/// One checkpoint as a reader needs it: the counters, never the weights.
+///
+/// The weights are a table that grows with the states the policy has visited, and
+/// the question a dashboard asks is whether the policy has earned the right to
+/// replace the bandit — which is `campaigns_won` of `campaigns` and
+/// `slices_advancing` of `slices`, each figure beside the count it is out of.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PolicySummary {
+    /// The object's hash, which is the id the log named it by and the address its
+    /// bytes were fetched from and re-derived against.
+    pub id: HashId,
+    pub version: u32,
+    /// The operator set these weights are a claim about. A policy trained against
+    /// another one is not this one.
+    pub operator_version: String,
+    pub arms: Vec<String>,
+    /// How many states the policy has visited, which is how large the table is. The
+    /// table itself is the object, not this.
+    pub states: usize,
+    pub learning_rate: f64,
+    pub slices: u64,
+    pub slices_advancing: u64,
+    pub campaigns: usize,
+    pub campaigns_won: usize,
+    /// Whether the policy has earned the right to replace the bandit, measured by
+    /// `Policy::adopted` rather than assumed.
+    pub adopted: bool,
+}
+
+/// The checkpoint the log names is absent, and that is an answer rather than a
+/// failure: a population that has never run an `rl` campaign has trained nothing.
+const NO_CHECKPOINT: &str = "this shard's log names no `rl_policy_checkpoint`: nothing has \
+                             trained a policy here, which is why a campaign naming `rl` is \
+                             refused rather than run under a uniform one";
+
+/// Read the policy state for one shard.
+pub async fn state<B: Backend + 'static>(
+    log: &StoreLog<B>,
+    shard: &ShardId,
+    as_of: agent_contracts::types::Timestamp,
+) -> Result<PolicyState> {
+    let checkpoint = current(log, shard).await?.map(|(id, checkpoint)| {
+        let policy = &checkpoint.policy;
+        PolicySummary {
+            id,
+            version: checkpoint.version,
+            operator_version: checkpoint.operator_version.clone(),
+            arms: policy.operators.clone(),
+            states: policy.visited(),
+            learning_rate: policy.learning_rate,
+            slices: checkpoint.slices,
+            slices_advancing: checkpoint.wins,
+            campaigns: policy.campaigns,
+            campaigns_won: policy.wins,
+            adopted: policy.adopted(),
+        }
+    });
+    Ok(PolicyState {
+        shard: shard.clone(),
+        as_of,
+        checkpoint_absent: checkpoint.is_none().then_some(NO_CHECKPOINT),
+        checkpoint,
+        // Said rather than derived from the checkpoint: `rl::restore` has no caller,
+        // so a checkpoint in the log is never a policy this node is choosing under.
+        restored: false,
+        restored_absent: Some(crate::campaign::NO_POLICY),
+    })
 }
 
 fn meta(what: &str, error: agent_meta_optimizer::MetaError) -> S1Error {

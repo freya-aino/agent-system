@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent_contracts::store::Zone;
+use agent_contracts::types::ShardId;
 use agent_s1::api::Route;
 use agent_s1::assets;
 use agent_s1::auth::Role;
@@ -582,20 +583,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind(&bind).await?;
     eprintln!("s1: listening on {bind}");
+    let serving_shard_name: Arc<ShardId> = Arc::new(shard.clone());
     loop {
         let (stream, _) = listener.accept().await?;
         let io = TokioIo::new(stream);
         let service = Arc::clone(&service);
         let web_root = web_root.clone();
         let serving_store = Arc::clone(&store);
+        // The shard this node writes. The store-served reads are per shard — C4's
+        // `query` scans one shard's indexes and pages on a cursor inside it — so the
+        // name has to reach the handler rather than being guessed from a parameter a
+        // caller might not send.
+        let serving_shard = Arc::clone(&serving_shard_name);
         tokio::spawn(async move {
             let handler = service_fn(move |request: Request<hyper::body::Incoming>| {
                 let service = Arc::clone(&service);
                 let web_root = web_root.clone();
                 let store = Arc::clone(&serving_store);
+                let shard = Arc::clone(&serving_shard);
                 async move {
                     Ok::<_, std::convert::Infallible>(
-                        serve(service, store, web_root, request).await,
+                        serve(service, store, shard, web_root, request).await,
                     )
                 }
             });
@@ -609,6 +617,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn serve(
     service: Arc<Mutex<Service>>,
     store: Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    shard: Arc<ShardId>,
     web_root: Option<std::path::PathBuf>,
     request: Request<hyper::body::Incoming>,
 ) -> Response<Full<Bytes>> {
@@ -662,6 +671,39 @@ async fn serve(
         };
         return match answered {
             Ok(body) => json(StatusCode::OK, &body),
+            Err(error) => json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            ),
+        };
+    }
+
+    // The policy this shard's log names, out of the log and the store.
+    //
+    // Here rather than in the dispatcher for the two reasons the reads above are:
+    // the fold is a paged log read and the bytes behind the hash are a store read,
+    // both async. And for a third that is this route's own — the checkpoint's bytes
+    // are re-hashed against the id the log named, and a verification a synchronous
+    // handler could not perform would have to be reported as an absence, which is
+    // the one answer a policy that does not verify must not get.
+    if route == Route::Rl {
+        let now = now_ms();
+        if let Err(error) = service
+            .lock()
+            .await
+            .admit_read(&route, token.as_deref(), now)
+        {
+            return json(
+                status_of(&error),
+                &agent_s1::api::ApiResponse::error(&error).body,
+            );
+        }
+        let log = StoreLog::new(Arc::clone(&store));
+        return match agent_s1::rl::state(&log, &shard, now).await {
+            Ok(state) => json(
+                StatusCode::OK,
+                &serde_json::to_value(&state).unwrap_or_default(),
+            ),
             Err(error) => json(
                 status_of(&error),
                 &agent_s1::api::ApiResponse::error(&error).body,

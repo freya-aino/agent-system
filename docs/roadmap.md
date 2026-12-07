@@ -604,6 +604,30 @@ that followed it would refuse the campaign it was told to run. Only a campaign t
 actually ran under the policy checkpoints it, so an MCMC campaign writes no object
 and no event saying nothing new.
 
+**Closed: the policy the log names is a route.** `GET /rl` folds the shard's log for
+the last `rl_policy_checkpoint`, fetches those bytes and re-derives the id against
+the hash that named them, and serves the counters — arms, visited states, slices and
+slices advancing, campaigns and campaigns won, and `Policy::adopted`. The weights
+stay in the object; the question a reader asks is whether the policy has earned the
+right to replace the bandit, and that is each figure beside the count it is out of.
+
+The two refusals are the route's point rather than noise it smooths away. **No
+checkpoint is `checkpoint: null`** with `checkpoint_absent` saying which absence it
+is, never a zeroed policy — the `rl` refusal is only honest if nothing substitutes a
+uniform policy for a trained one, a read route included. **A checkpoint that does
+not verify is an error**: bytes the store does not hold, bytes that do not parse, a
+policy that fails `validate`, or bytes that re-encode to another hash all come back
+as the uniform refusal body. A log naming a policy whose bytes are not that policy is
+a broken deployment, and serving it as "no policy yet" would hide it behind a state
+that resolves on its own.
+
+`restored` is a **separate field from `checkpoint`, and it is `false`** on every node
+this binary runs: one field for "the log holds a trained policy" and one for "this
+node runs under it", so nothing lets a reader infer the second from the first. The
+paged fold `restore` did inline is now `rl::current`, shared with the route, so
+"which checkpoint is current" has one definition rather than two that a page boundary
+could separate.
+
 **Still open: `rl` is not reachable from a binary**, and the reason is one missing
 call rather than a missing feature. `[search.campaign]` now drives a campaign from
 the tick, and `agent-s1 --config` with `method = "rl"` **refuses to start**, naming
