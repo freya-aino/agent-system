@@ -175,3 +175,16 @@ export async function del(path, intent) {
 function announce(path, intent) {
   for (const listener of listeners) listener({ path, intent })
 }
+
+/**
+ * The session changed: a token was entered, replaced or cleared.
+ *
+ * Announced on the same channel a mutation uses, because it invalidates the same
+ * thing — every read already on screen was answered for a different caller, and
+ * most of them were refused. Without this, entering a token leaves every panel
+ * sitting on the 401 it collected before there was one, which reads as a token
+ * that did not work.
+ */
+export function announceSession() {
+  announce('/', 'session')
+}

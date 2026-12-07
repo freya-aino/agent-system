@@ -16,7 +16,7 @@
   import Capacity from './views/Capacity.svelte'
   import Operations from './views/Operations.svelte'
   import Refusal from './lib/components/Refusal.svelte'
-  import { health, setToken, token } from './lib/api.js'
+  import { announceSession, health, setToken, token } from './lib/api.js'
   import { acknowledgeLag, feed, isBoundary, start, stopFeed, WINDOW } from './lib/stores/feed.js'
 
   const views = [
@@ -50,6 +50,7 @@
   // waiting out the reader's backoff would make entering one look like it had not
   // worked.
   async function connect() {
+    const changed = entered !== token()
     setToken(entered)
     refusal = null
     try {
@@ -60,6 +61,10 @@
       refusal = error
     }
     start()
+    // Every panel on screen was answered for the previous caller — usually
+    // refused. Tell the resources, or a token that worked looks like one that
+    // did not.
+    if (changed) announceSession()
   }
 
   connect()
@@ -77,6 +82,30 @@
   // The tail, not the window. Twelve lines in a 20rem column; the rest of the 1000
   // the ring holds are Audit's to show, which is why this says which it is.
   $: tail = $feed.lines.slice(0, 12)
+
+  // The first-run hint.
+  //
+  // Every route but `/healthz`, `/openapi.json` and the assets is an authenticated
+  // read, so a session with no token loads the shell and then refuses every panel
+  // in it. That is correct and it is unreadable: the tokens *are* printed, on the
+  // service's stderr, which is not where anyone looks when a page is empty.
+  //
+  // Only on a dev profile, and only while no token is held. There the four tokens
+  // are fixed literals the binary prints in the clear, so naming them here reveals
+  // nothing. On any other profile this stays silent, because there a token is a
+  // real credential and a UI that guessed at one would be worse than an empty page.
+  const DEV_TOKENS = [
+    ['viewer', 'dev-viewer-token'],
+    ['operator', 'dev-operator-token'],
+    ['approver', 'dev-approver-token'],
+    ['admin', 'dev-admin-token'],
+  ]
+  $: needsToken = Boolean(status && status.ok && status.profile === 'dev' && !token())
+
+  function use(value) {
+    entered = value
+    connect()
+  }
 </script>
 
 <header class="top">
@@ -118,6 +147,36 @@
   </div>
 </header>
 
+<!-- One slot, because a kill switch and a missing session are both true at once
+     often enough that two things claiming the same grid row would overlap. -->
+<div class="alerts">
+{#if needsToken}
+  <p class="firstrun">
+    <span class="said">
+      <strong>Every view here is an authenticated read.</strong> This node runs the
+      <code>dev</code> profile, whose tokens are fixed literals it prints at
+      start-up — pick the role you want and the session begins. Nothing is hidden by
+      role: a control you may not use is still sent, and the service's refusal names
+      what it would need.
+    </span>
+    <span class="tokens">
+      {#each DEV_TOKENS as [role, value]}
+        <button on:click={() => use(value)}>{role}</button>
+      {/each}
+    </span>
+  </p>
+{/if}
+
+<!-- Shell chrome, not view content: a kill switch is engaged against the whole
+     deployment, not against whatever is on screen. -->
+{#if status && status.kill_switches > 0}
+  <p class="banner">
+    {status.kill_switches} kill switch{status.kill_switches === 1 ? '' : 'es'} engaged.
+    Dispatch is stopped in its scope.
+  </p>
+{/if}
+</div>
+
 <nav aria-label="views">
   {#each views as [name, label]}
     <a
@@ -128,16 +187,6 @@
     >
   {/each}
 </nav>
-
-<!-- Shell chrome, not view content: a kill switch is engaged against the whole
-     deployment, not against whatever is on screen, and a view's own area should hold
-     only what that view is answering. -->
-{#if status && status.kill_switches > 0}
-  <p class="banner">
-    {status.kill_switches} kill switch{status.kill_switches === 1 ? '' : 'es'} engaged.
-    Dispatch is stopped in its scope.
-  </p>
-{/if}
 
 <main>
   <!-- A refusal is rendered, never guessed at. -->
@@ -349,9 +398,39 @@
     min-width: 0;
   }
 
-  .banner {
+  /* Shares the banner's row: a kill switch and a missing session are both things
+     the shell says before the view says anything. */
+  .alerts {
     grid-column: 1 / -1;
     grid-row: 2;
+  }
+  .firstrun {
+    margin: 0;
+    padding: var(--s3) var(--s4);
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-dim);
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    flex-wrap: wrap;
+  }
+  .said {
+    flex: 1 1 42ch;
+    min-width: 0;
+  }
+  .firstrun strong {
+    font-weight: 600;
+  }
+  .tokens {
+    display: flex;
+    gap: var(--s2);
+    margin-left: auto;
+  }
+  .tokens button {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .banner {
     margin: 0;
     border-radius: 0;
     border-width: 0 0 1px 0;

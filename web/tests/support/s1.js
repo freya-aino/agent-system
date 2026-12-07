@@ -138,14 +138,19 @@ const json = (body, status = 200) => ({
  * the last matching handler the request, so an override needs no teardown.
  */
 export async function mockS1(page, options = {}) {
-  const token = options.token ?? TOKENS.operator
-  await page.addInitScript((value) => {
-    try {
-      sessionStorage.setItem('agent-s1-token', value)
-    } catch {
-      /* a context with storage blocked: the UI copes, and so does the test */
-    }
-  }, token)
+  // `token: null` is a session that holds none — the state a person is actually in
+  // the first time they open the interface, and the one every other test hides by
+  // seeding storage before the page loads.
+  const token = options.token === null ? null : (options.token ?? TOKENS.operator)
+  if (token !== null) {
+    await page.addInitScript((value) => {
+      try {
+        sessionStorage.setItem('agent-s1-token', value)
+      } catch {
+        /* a context with storage blocked: the UI copes, and so does the test */
+      }
+    }, token)
+  }
 
   const reads = {
     '**/healthz': 'healthz',
