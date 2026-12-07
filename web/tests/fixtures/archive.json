@@ -83,7 +83,8 @@
     "shown": 0,
     "state": "empty",
     "through_seq": 0,
-    "under_other_spec": 0
+    "under_other_spec": 0,
+    "unreadable": 0
   },
   "rebuilt": false,
   "spec": {

@@ -724,7 +724,7 @@ impl Loops {
         self.archive_rebuild = crate::archive::SnapshotRebuild {
             state: if input.is_empty() {
                 crate::archive::RebuildState::Empty
-            } else if missing > 0 {
+            } else if missing > 0 || input.unreadable > 0 {
                 crate::archive::RebuildState::Partial
             } else {
                 crate::archive::RebuildState::Rebuilt
@@ -735,6 +735,7 @@ impl Loops {
             missing,
             refused,
             under_other_spec: input.under_other_spec,
+            unreadable: input.unreadable,
             through_seq: input.through_seq,
         };
         Ok(())

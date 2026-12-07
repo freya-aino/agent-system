@@ -165,6 +165,10 @@ pub struct SnapshotRebuild {
     /// and this is what distinguishes "empty because the spec changed" from "empty
     /// because nothing has happened".
     pub under_other_spec: u64,
+    /// Commits of this archive whose event data would not parse. Their boundary is
+    /// kept and their records are gone, so the generations are counted and the cells
+    /// they would have taken are not in this view.
+    pub unreadable: u64,
     /// How far into the shard's log the fold read. `coverage` is coverage as of
     /// here, plus whatever this writer has committed since.
     pub through_seq: u64,
@@ -181,6 +185,7 @@ impl SnapshotRebuild {
             missing: 0,
             refused: 0,
             under_other_spec: 0,
+            unreadable: 0,
             through_seq: 0,
         }
     }
@@ -341,10 +346,21 @@ pub fn fold_recorded(previous: Folded, archive: &HashId, events: &[Event]) -> Fo
             continue;
         }
         let Ok(recorded) = serde_json::from_value::<Recorded>(event.data.clone()) else {
-            // Unreadable data under a kind this service writes is a fold that cannot
-            // be completed, not a record to skip: the generations after it would be
-            // counted against the wrong boundaries.
-            folded.unreadable += 1;
+            // Data that will not parse under a kind this service writes itself over a
+            // hash-chained log is corruption, and the records in it are gone. **The
+            // boundary is not.** The commit happened, the event's indexed subject
+            // still says which archive it happened in, and dropping the event
+            // outright would count every generation after it one boundary early and
+            // so shift the `since` of every cell taken later. So an empty commit
+            // stands in for it, and the count makes the rebuild `partial`.
+            if event.subject == *archive {
+                folded.commits.push(Recorded {
+                    archive: archive.clone(),
+                    generation: 0,
+                    shown: vec![],
+                });
+                folded.unreadable += 1;
+            }
             continue;
         };
         if recorded.archive != *archive {
@@ -383,6 +399,7 @@ pub struct ReplayInput {
     pub named: u64,
     pub missing: u64,
     pub under_other_spec: u64,
+    pub unreadable: u64,
     pub through_seq: u64,
 }
 
@@ -415,16 +432,18 @@ pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> Repla
         named: 0,
         missing: 0,
         under_other_spec: folded.under_other_spec,
+        unreadable: folded.unreadable,
         through_seq: folded.through_seq,
     };
     // Addresses already tried and failed, so one absent object is one store read and
-    // not one per generation it is named in.
-    let mut unreadable: BTreeSet<HashId> = BTreeSet::new();
+    // not one per generation it is named in. Named apart from `Folded::unreadable`,
+    // which is about an event's data rather than an object's absence.
+    let mut unresolvable: BTreeSet<HashId> = BTreeSet::new();
     for commit in &folded.commits {
         let mut shown = Vec::with_capacity(commit.shown.len());
         for pair in &commit.shown {
             input.named += 1;
-            if unreadable.contains(&pair.record) || unreadable.contains(&pair.unit) {
+            if unresolvable.contains(&pair.record) || unresolvable.contains(&pair.unit) {
                 input.missing += 1;
                 continue;
             }
@@ -439,7 +458,7 @@ pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> Repla
                              decided is not rebuilt: {error}",
                             pair.record
                         );
-                        unreadable.insert(pair.record.clone());
+                        unresolvable.insert(pair.record.clone());
                         input.missing += 1;
                         continue;
                     }
@@ -465,7 +484,7 @@ pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> Repla
                              so the cell is not rebuilt: {error}",
                             pair.unit
                         );
-                        unreadable.insert(pair.unit.clone());
+                        unresolvable.insert(pair.unit.clone());
                         input.missing += 1;
                         continue;
                     }
@@ -858,9 +877,19 @@ mod tests {
             event(RECORDED_KIND, 4, &mine, serde_json::json!({"not": "one"})),
         ];
         let folded = fold_recorded(Folded::default(), &mine, &events);
-        assert_eq!(folded.commits.len(), 1);
         assert_eq!(folded.under_other_spec, 1);
         assert_eq!(folded.unreadable, 1);
+        assert_eq!(
+            folded.commits.len(),
+            2,
+            "the unreadable one keeps its boundary and loses its records: dropping \
+             it would count every later generation one boundary early and shift \
+             the `since` of every cell taken after it"
+        );
+        assert!(
+            folded.commits[1].shown.is_empty(),
+            "and it stands in as a commit that was shown nothing"
+        );
         assert_eq!(
             folded.through_seq, 4,
             "how far the fold read, so coverage is readable as coverage as of here"
@@ -870,7 +899,7 @@ mod tests {
         // over the first would rebuild an archive's first generations and call it
         // the archive.
         let more = fold_recorded(folded, &mine, &[]);
-        assert_eq!(more.commits.len(), 1);
+        assert_eq!(more.commits.len(), 2);
     }
 
     /// The subject is the archive, and the kind is one the store knows how to index.
