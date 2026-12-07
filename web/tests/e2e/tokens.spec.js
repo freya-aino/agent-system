@@ -21,7 +21,7 @@
 // still renders.
 import { readFileSync, readdirSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { fixture, mockS1, openView } from '../support/s1.js'
+import { fleetWithMembers, mockS1, openView } from '../support/s1.js'
 
 const SRC = new URL('../../src/', import.meta.url)
 
@@ -103,18 +103,14 @@ test('a thin n is marked in colour and in weight, so it survives a small cell', 
 }) => {
   // Rule 1: `n < 20` is marked, and the mark is not hue alone — a 6px cell and a
   // reader who does not separate red from amber both need the second channel.
-  const golden = fixture('members')
-  const thin = {
-    members: golden.members.map((member) => ({
-      ...member,
-      fitness: member.fitness.map((record) => ({
-        ...record,
-        n: 7,
-        distribution: { ...record.distribution, n: 7 },
-      })),
+  const thin = fleetWithMembers((member) => ({
+    fitness: member.fitness.map((record) => ({
+      ...record,
+      n: 7,
+      distribution: { ...record.distribution, n: 7 },
     })),
-  }
-  await mockS1(page, { members: thin })
+  }))
+  await mockS1(page, { deployments: thin })
   await openView(page, 'members')
 
   const marked = page.locator('.dist .n.thin').first()

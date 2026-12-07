@@ -18,18 +18,35 @@ import { mockS1, openView, refusal } from '../support/s1.js'
 
 // Every mutation the UI offers today. A control missing from this table is a
 // mutation whose refusal nobody checks, so the table is the inventory.
+//
+// `renders` is whether the view hands the error to `lib/components/Refusal.svelte`.
+// Where it is false the view still prints the detail string and drops the `code`,
+// the HTTP status and `needs` — `Fetch.svelte`'s mutation outcome is one line of
+// text with no control on it, so a 429 and a 403 are presented identically. Those
+// entries keep their two `fixme`s and name that as what is missing.
 const MUTATIONS = [
   { view: 'promotions', control: 'Approve', path: '**/promotions/*/approve', method: 'POST' },
   { view: 'promotions', control: 'Reject', path: '**/promotions/*/reject', method: 'POST' },
+  {
+    view: 'members',
+    control: 'Drain this deployment',
+    path: '**/deployments/*/drain',
+    method: 'POST',
+    renders: true,
+  },
   {
     view: 'allocation',
     control: 'Sign and publish',
     path: '**/policy',
     method: 'POST',
-    // Missing: the Allocation draft panel throws before it renders — `{#each
-    // draft.deployments}` (src/views/Allocation.svelte) runs while `draft` is still
-    // null — so the control does not exist to be clicked, let alone refused.
-    missing: 'the Allocation draft panel does not render',
+    renders: true,
+  },
+  {
+    view: 'allocation',
+    control: 'Turn auto-incorporate on',
+    path: '**/policy/auto-incorporate',
+    method: 'POST',
+    renders: true,
   },
   { view: 'experiments', control: 'Drain everything', path: '**/killswitch', method: 'POST' },
   { view: 'experiments', control: 'Stop everything', path: '**/killswitch', method: 'POST' },
@@ -68,11 +85,12 @@ function control(page, mutation) {
 
 for (const mutation of MUTATIONS) {
   const name = `${mutation.view} · ${mutation.control}`
-  // A control the view cannot render yet still gets its test; `missing` says what is
-  // in the way. A failing expectation recorded is worth more than one not written.
-  const declare = mutation.missing ? test.fixme : test
+  // The two assertions about *what* the refusal says are the ones the port buys, so
+  // they are tests where the view renders a `Refusal` and `fixme`s where it does
+  // not. A failing expectation recorded is worth more than one not written.
+  const declare = mutation.renders ? test : test.fixme
 
-  declare(`${name} is live before the click and renders what the service refused`, async ({
+  test(`${name} is live before the click and renders what the service refused`, async ({
     page,
   }) => {
     await mockS1(page)
@@ -97,13 +115,13 @@ for (const mutation of MUTATIONS) {
     await expect(page.getByRole('button', { name: /retry/i })).toHaveCount(0)
   })
 
-  test.fixme(
+  declare(
     `${name} names the refusal's code and the role it needs`,
     async ({ page }) => {
-      // Missing: the views render `error.message` — the detail string — and drop
-      // the `code`, the HTTP status and `needs`. `ApiError` carries all three and
-      // `lib/components/Refusal.svelte` renders them; no view hands a mutation's
-      // error to it yet.
+      // Missing, where this is a `fixme`: the view renders `error.message` — the
+      // detail string — and drops the `code`, the HTTP status and `needs`.
+      // `ApiError` carries all three and `lib/components/Refusal.svelte` renders
+      // them.
       await mockS1(page)
       await openView(page, mutation.view)
       await refuseWith(page, mutation, 403, FORBIDDEN)
@@ -115,13 +133,13 @@ for (const mutation of MUTATIONS) {
     },
   )
 
-  test.fixme(
+  declare(
     `${name} offers a retry when the service said the refusal was retryable`,
     async ({ page }) => {
-      // Missing: a mutation's outcome is a single line of text with no control on
-      // it. `Fetch.svelte` does this correctly for reads and `Refusal.svelte`
-      // takes a `retry`; nothing wires either to a mutation, so a 429 and a 403
-      // are presented identically.
+      // Missing, where this is a `fixme`: the mutation's outcome is a single line
+      // of text with no control on it. `Fetch.svelte` does this correctly for reads
+      // and `Refusal.svelte` takes a `retry`; that view wires neither to a
+      // mutation, so a 429 and a 403 are presented identically.
       await mockS1(page)
       await openView(page, mutation.view)
       const sent = await refuseWith(page, mutation, 429, OVERLOADED)

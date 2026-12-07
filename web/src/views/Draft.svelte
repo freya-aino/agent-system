@@ -15,12 +15,12 @@
   // A prop has none of that problem: `data` arrives through `$$props`, the draft
   // is this component's own state, and the seeding happens in the instance body
   // before the fragment exists.
-  import { issuePolicy, short, pct } from '../lib/api.js'
+  import Refusal from '../lib/components/Refusal.svelte'
+  import { putPolicy } from '../lib/api/routes.js'
+  import { pct, short, ts } from '../lib/api/format.js'
 
   /** The `/policy` read model: `{in_force, draft, diff, adoption}`. */
   export let data
-  /** Refetch, so a published policy is read back rather than assumed. */
-  export let refresh
 
   // The defaults bundle.md fixes (contracts: CapacityPolicy::default). A fresh
   // deployment has issued no policy, so there is nothing to copy from and the form
@@ -36,9 +36,8 @@
   }
 
   /** Seed from what is in force. Deep, not shallow: a spread would share the
-   *  nested `slo` with the object the 20 s poll replaces, so editing the SLO
-   *  target would mutate the fetched read model and the next poll would discard
-   *  the edit. */
+   *  nested `slo` with the object the poll replaces, so editing the SLO target
+   *  would mutate the fetched read model and the next read would discard the edit. */
   function seed(source) {
     const from = source.draft ?? source.in_force ?? {}
     const capacity = from.capacity ?? {}
@@ -52,68 +51,64 @@
     }
   }
 
+  /**
+   * Which draft the form is holding.
+   *
+   * Re-seeding is tied to this rather than to the arrival of a read, because the
+   * read arrives every 20 seconds and on every mutation this client sends. Seeding
+   * on each one would discard whatever the operator had typed; seeding on none
+   * would leave the form on a draft the service has replaced — which is exactly
+   * what a drain from Live members does, since it edits this draft and nothing
+   * else.
+   */
+  const identity = (source) =>
+    `${source.in_force ? source.in_force.version : 'none'}/${
+      source.draft ? source.draft.edited_at : 'none'
+    }`
+
+  let held = identity(data)
   let draft = seed(data)
-  let outcome = null
+  $: if (identity(data) !== held) {
+    held = identity(data)
+    draft = seed(data)
+  }
+
+  /** What the service answered, kept apart from what it refused. */
   let busy = false
+  /** @type {string | null} */
+  let issued = null
+  /** @type {any} */
+  let refused = null
 
   async function save() {
     busy = true
-    outcome = null
+    issued = null
+    refused = null
     try {
-      const result = await issuePolicy(draft.deployments, draft.capacity)
-      outcome = {
-        ok: true,
-        text: `signed version ${result.policy.version} with key ${result.policy.signature.key_id}; ${result.delivery}`,
-      }
-      await refresh()
-      // Only after the read-back: the draft is now whatever the service says is
-      // in force, not what this form last held.
-      draft = seed(data)
+      const result = await putPolicy(draft.deployments, draft.capacity)
+      issued = `signed v${result.policy.version} with key ${result.policy.signature.key_id} — ${result.delivery}`
     } catch (error) {
-      outcome = { ok: false, text: error.message }
+      // Kept whole, not reduced to a message: the `code`, the status and the role
+      // it would need are all the service's and all three decide what the reader
+      // does next (rules 3 and 5).
+      refused = error
     } finally {
       busy = false
     }
   }
 </script>
 
-{#if outcome}
-  <p class={outcome.ok ? 'ok' : 'error'}>{outcome.text}</p>
-{/if}
-
-<h3>In force</h3>
-{#if data.in_force}
-  <p>
-    version <strong>{data.in_force.version}</strong>, signed by
-    <code>{data.in_force.signature.key_id}</code>, policy
-    <code title={data.in_force.policy_id}>{short(data.in_force.policy_id)}</code>
-  </p>
-  {#if data.adoption}
-    <p>
-      picked up by: {data.adoption.adopted_by.join(', ') || 'no instance yet'}
-      {#if data.adoption.pending.length}
-        <span class="warn">
-          — still on an older version: {data.adoption.pending.join(', ')}
-        </span>
-      {/if}
-    </p>
-  {/if}
-{:else}
-  <p class="muted">No policy has been issued. Deployments run on local config.</p>
-{/if}
-
-<h3>Draft</h3>
 {#if !draft.deployments.length}
   <!-- Absent, not zero: there is no deployment to give a share to, so the table
        would be an empty promise rather than an empty state. -->
-  <p class="muted">
+  <p class="none">
     No deployment is registered, so there are no shares to divide. The capacity
     bounds below still apply to whatever registers next.
   </p>
 {:else}
   <table>
     <thead>
-      <tr><th>deployment</th><th>state</th><th>share</th></tr>
+      <tr><th>deployment</th><th>state</th><th class="num">share</th></tr>
     </thead>
     <tbody>
       {#each draft.deployments as deployment}
@@ -126,7 +121,7 @@
               {/each}
             </select>
           </td>
-          <td>
+          <td class="num">
             <input type="number" min="0" max="1" step="0.01" bind:value={deployment.share} />
             <span class="muted">{pct(deployment.share)}</span>
           </td>
@@ -168,37 +163,126 @@
   </label>
 </div>
 
+{#if data.draft && data.draft.edited_by}
+  <p class="muted">
+    The draft on the service was last edited by {data.draft.edited_by}, {ts(
+      data.draft.edited_at,
+    )}. A drain from Live members edits it too.
+  </p>
+{/if}
+
+<!-- The diff, and not the new value alone: what changes is the act, and a reader
+     comparing two full policies by eye is the failure mode this exists to avoid. -->
+<h3>Diff against what is in force</h3>
 {#if data.diff && data.diff.length}
-  <h3>Diff against what is in force</h3>
   <ul class="diff">
     {#each data.diff as change}
       <li><code>{JSON.stringify(change)}</code></li>
     {/each}
   </ul>
+{:else}
+  <p class="none">
+    Nothing differs from what is in force, so signing would issue the same policy
+    under a new version.
+  </p>
 {/if}
 
-<button disabled={busy} on:click={save}>Sign and publish</button>
-<button class="ghost" on:click={() => (draft = seed(data))}>Discard draft</button>
+<div class="act">
+  <button disabled={busy} on:click={save}>Sign and publish</button>
+  <button class="ghost" on:click={() => (draft = seed(data))}>Discard draft</button>
+  <span class="hint">
+    issue policy · needs admin. S2 pulls, so the effect is each instance's next feed
+    interval and not this click.
+  </span>
+</div>
+
+{#if refused}
+  <Refusal error={refused} act="issue policy" retry={save} />
+{:else if issued}
+  <p class="done">{issued}</p>
+{/if}
 
 <style>
   .bounds {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-    gap: 0.75rem;
-    margin: 1rem 0;
+    gap: var(--s3);
+    margin: var(--s3) 0 var(--s4);
   }
   .bounds label {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: var(--s1);
+    font-size: var(--t-sm);
+    color: var(--fg-3);
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: var(--t-sm);
+    margin-bottom: var(--s4);
+  }
+  th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--fg-3);
+    font-size: var(--t-xs);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0 var(--s3) var(--s2) 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+  td {
+    padding: var(--s2) var(--s3) var(--s2) 0;
+    border-bottom: 1px solid var(--line);
+  }
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .num {
+    text-align: right;
+    padding-right: var(--s4);
+  }
+
+  h3 {
+    margin-top: var(--s4);
+  }
+  .diff {
+    margin: var(--s2) 0 var(--s4);
+    padding-left: var(--s5);
   }
   .diff li {
-    font-size: 0.9em;
+    font-size: var(--t-sm);
   }
-  .warn {
-    color: var(--warn);
+
+  .act {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s2) var(--s3);
   }
   .ghost {
     background: none;
+  }
+  .hint {
+    color: var(--fg-3);
+    font-size: var(--t-xs);
+    max-width: 56ch;
+  }
+  .done {
+    margin: var(--s3) 0 0;
+    color: var(--fg-2);
+    font-size: var(--t-sm);
+  }
+
+  .muted {
+    color: var(--fg-3);
+    font-size: var(--t-sm);
+  }
+  .none {
+    color: var(--fg-3);
+    font-style: italic;
+    max-width: 78ch;
   }
 </style>

@@ -6,39 +6,57 @@
 // system. And every bounded window has to say it is a window, because a list that
 // ends is read as a history that ended.
 //
-// Most of this is recorded rather than passing. The UI states neither what a panel
-// is nor when it was read, and the windows are named only in the source. Each
-// `fixme` names the one thing that is missing.
+// Four of the eight panels below pass now. `views/Served.svelte`,
+// `views/Swarms.svelte`, `views/Capacity.svelte` and `views/Allocation.svelte` are
+// on `lib/stores/resource.js` and `lib/components/Panel.svelte`, which renders
+// `Projection` after every panel body — so a view cannot show a figure without
+// showing what the figure is. The four that remain belong to Promotions and
+// Operations, which are still on `Fetch.svelte`; that component knows when a load
+// returned and does not say.
+//
+// The sentence is `lib/components/Projection.svelte`'s, and the assertion is the one
+// `overview.spec.js` makes: "a fold of <source> · as of <t>". `SPEC.md` quotes it
+// with a comma where the component separates with a middot; that difference is worth
+// settling in the one place the sentence is written rather than in two regexes.
 import { expect, test } from '@playwright/test'
 import { fixture, mockS1, openView, openFeed } from '../support/s1.js'
 
-// Every panel a view renders, with the heading that identifies it.
+// Every panel a view renders, with the heading that identifies it. `ported` is
+// whether the view is on `Panel`; `whole` is false where the heading carries the
+// panel's subject after it, as Capacity's does — one plate per deployment.
 const PANELS = [
-  { view: 'served', heading: 'Served surface' },
-  { view: 'members', heading: 'Serving' },
-  { view: 'members', heading: 'Internal cohort' },
-  { view: 'promotions', heading: 'Promotion queue' },
-  { view: 'allocation', heading: 'In force' },
-  { view: 'capacity', heading: 'Capacity and latency' },
-  { view: 'experiments', heading: 'Queue' },
-  { view: 'experiments', heading: 'Budgets' },
+  { view: 'served', heading: 'Advertised functions', ported: true },
+  { view: 'members', heading: 'Serving', ported: true },
+  { view: 'members', heading: 'Internal cohort', ported: true },
+  { view: 'promotions', heading: 'Promotion queue', ported: false },
+  { view: 'allocation', heading: 'In force', ported: true },
+  { view: 'capacity', heading: 'Capacity and latency', ported: true, whole: false },
+  { view: 'experiments', heading: 'Queue', ported: false },
+  { view: 'experiments', heading: 'Budgets', ported: false },
 ]
 
 for (const panel of PANELS) {
-  test.fixme(
+  // A view still on `Fetch.svelte` gets its test anyway, and the `fixme` names what
+  // is in the way. A recorded failing expectation is worth more than one not
+  // written.
+  const declare = panel.ported ? test : test.fixme
+
+  declare(
     `the ${panel.view} · ${panel.heading} panel says it is a fold of the log and when it was read`,
     async ({ page }) => {
-      // Missing: no view renders the read model's age.
-      // `lib/components/Projection.svelte` says exactly this sentence and takes a
-      // `loadedAt`; no view imports it, and `Fetch.svelte` — the only place that
-      // knows when a load returned — does not pass the moment to its slot.
+      // Missing, where this is a `fixme`: `views/Promotions.svelte` and
+      // `views/Operations.svelte` are on `Fetch.svelte`, which does not pass the
+      // moment a load returned to its slot, so neither view can state the age.
       await mockS1(page)
       await openView(page, panel.view)
-      const section = page
-        .locator('main section, main')
-        .filter({ hasText: panel.heading })
-        .first()
-      await expect(section).toContainText(/a fold of the log, as of /)
+      const section = page.locator('section.panel').filter({
+        has: page.getByRole('heading', {
+          level: 2,
+          name: panel.heading,
+          exact: panel.whole ?? true,
+        }),
+      })
+      await expect(section.first()).toContainText(/a fold of .*· as of /)
     },
   )
 }
