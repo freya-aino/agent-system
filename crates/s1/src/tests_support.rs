@@ -73,6 +73,30 @@ pub fn envelope(
     fitness: Vec<LiveFitness>,
     key: &DevKey,
 ) -> TelemetryEnvelope {
+    envelope_with_capacity(
+        instance,
+        bundle,
+        seq,
+        fitness,
+        capacity_report(1_200.0, 0.2),
+        key,
+    )
+}
+
+/// The same envelope with the capacity report chosen by the caller.
+///
+/// A series of windows that all carry one report draws a flat line, and a flat line
+/// cannot distinguish a controller holding steady from a projection that stopped
+/// folding. The fixture binary varies the report per window for that reason, which
+/// is the only thing it needs beyond [`envelope`].
+pub fn envelope_with_capacity(
+    instance: &str,
+    bundle: &HashId,
+    seq: u64,
+    fitness: Vec<LiveFitness>,
+    capacity: CapacityReport,
+    key: &DevKey,
+) -> TelemetryEnvelope {
     let mut builder = WindowBuilder {
         requests: 100,
         errors: 1,
@@ -103,7 +127,7 @@ pub fn envelope(
             version: "2026-01".into(),
         },
         &builder,
-        capacity_report(1_200.0, 0.2),
+        capacity,
         key,
     )
     .expect("the fixture envelope is content-free and signable")
