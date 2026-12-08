@@ -662,7 +662,17 @@ impl Loops {
     /// would set `since` for every cell against a counter that went backwards. What
     /// the replay produces instead is "this archive has had this many generations",
     /// which is what dwell is counted in.
-    pub fn rebuild_archive(&mut self, input: &crate::archive::ReplayInput) -> Result<()> {
+    /// **`progress` is how a serving node says this half is making any.** S1 binds
+    /// its port before this runs (`crate::startup`) and this loop is synchronous
+    /// arithmetic over every record the replay read — the longest single stretch of
+    /// a boot on a shard with a thousand archive commits. The counter is incremented
+    /// per pair applied, including the ones `apply` refuses, because a refusal is
+    /// progress through the input and the refusals are reported on their own.
+    pub fn rebuild_archive(
+        &mut self,
+        input: &crate::archive::ReplayInput,
+        progress: &std::sync::atomic::AtomicU64,
+    ) -> Result<()> {
         let Some(archive) = self.archive.as_ref() else {
             return Err(S1Error::bad_request(
                 "archive",
@@ -692,6 +702,7 @@ impl Loops {
         let mut refused = 0u64;
         for commit in &input.commits {
             for (unit, record) in commit {
+                progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (Some(unit), Some(record)) = (input.units.get(unit), input.records.get(record))
                 else {
                     // `replay_input` drops the pairs it could not dereference and

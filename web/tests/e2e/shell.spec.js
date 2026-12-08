@@ -165,3 +165,101 @@ test('a node with no search is silent rather than reporting a spent nothing', as
   await page.waitForSelector('main')
   await expect(page.locator('.finished')).toHaveCount(0)
 })
+
+// The start-up banner.
+//
+// S1 binds its port before the archive replay, which is minutes on a shard with a
+// thousand archive commits. Before it did, this page was the one thing that could
+// not load while the node was starting — not a refusal, an empty TCP reply — so the
+// interface whose purpose is to say what a node is doing was silent for exactly as
+// long as it was doing it. These pin the sentence that replaced that silence.
+const STARTING = {
+  archive_named: 519937,
+  archive_resolved: 57360,
+  phase: 'folding_archive',
+  said:
+    "this node is still starting: the archive is being folded back out of the shard's " +
+    'log, which is a store read per record the log named (57360 of 519937 record(s) ' +
+    'read). It resolves on its own; nothing here is a fault.',
+  waiting: ['/archive'],
+}
+
+test('a node that is still starting says which fold it is running', async ({ page }) => {
+  const errors = watch(page)
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    healthz: { ...fixture('healthz'), startup: STARTING },
+  })
+  await page.goto('/#archive')
+  const banner = page.locator('.starting')
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText('still starting')
+  // Rule 1 again: a fraction with both its terms. A spinner would say the same
+  // thing as the empty TCP reply did — something is happening, nobody can tell
+  // what or how far.
+  await expect(banner.locator('progress')).toHaveAttribute('value', '57360')
+  await expect(banner.locator('progress')).toHaveAttribute('max', '519937')
+  // And which panels the phase accounts for, because the reader is looking at one
+  // of them wondering whether it is empty or unread.
+  await expect(banner).toContainText('/archive')
+  expect(errors).toEqual([])
+})
+
+// The replay's second half, which on a real shard is the longer of the two. Its own
+// denominator, because the apply only sees the pairs that dereferenced — so the
+// banner must not be drawing one phase's numerator against the other's total.
+test('the second half of the replay is its own fraction', async ({ page }) => {
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    healthz: {
+      ...fixture('healthz'),
+      startup: {
+        archive_named: 518140,
+        archive_resolved: 140002,
+        phase: 'replaying_archive',
+        said:
+          'this node is still starting: the records that fold read are being shown to ' +
+          'the archive, one placement at a time (140002 of 518140 record(s) read). It ' +
+          'resolves on its own; nothing here is a fault.',
+        waiting: ['/archive'],
+      },
+    },
+  })
+  await page.goto('/#archive')
+  const banner = page.locator('.starting')
+  await expect(banner).toContainText('shown to the archive')
+  await expect(banner.locator('progress')).toHaveAttribute('max', '518140')
+  await expect(banner.locator('progress')).toHaveAttribute('value', '140002')
+})
+
+test('a started node says nothing about starting', async ({ page }) => {
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    healthz: { ...fixture('healthz'), startup: null },
+  })
+  await page.goto('/#archive')
+  await page.waitForSelector('main')
+  await expect(page.locator('.starting')).toHaveCount(0)
+})
+
+// The banner clears itself. It reports a fold with a progress figure, so a shell
+// that read health once would leave a stale fraction on screen for the rest of the
+// session and never say the node had finished — which is a worse claim than the
+// empty page, because it is a wrong one that looks live.
+test('the banner polls while it is up and goes away when the fold lands', async ({ page }) => {
+  let reads = 0
+  await mockS1(page, {
+    token: TOKENS.viewer,
+    // The first two reads are mid-fold; after that the node has started. The
+    // handler counts rather than being swapped out, so what is asserted is that the
+    // shell read `/healthz` again at all.
+    healthz: () => {
+      reads += 1
+      return { ...fixture('healthz'), startup: reads <= 2 ? STARTING : null }
+    },
+  })
+  await page.goto('/#archive')
+  await expect(page.locator('.starting')).toBeVisible()
+  await expect(page.locator('.starting')).toHaveCount(0, { timeout: 15000 })
+  expect(reads).toBeGreaterThan(1)
+})

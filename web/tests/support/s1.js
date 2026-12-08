@@ -311,7 +311,12 @@ export async function mockS1(page, options = {}) {
       // `/policy` and `/killswitch` are a read and a mutation on one path; the
       // method decides which, exactly as the service's router does.
       if (route.request().method() !== 'GET') return route.fallback()
-      await route.fulfill(json(body))
+      // **An override may be a function, answered per call.** Every other read here
+      // is a fixed body, which is right for a view that reads once; the shell polls
+      // `/healthz` while a node is still starting, and a test about a banner that
+      // clears itself needs the second answer to differ from the first. A function
+      // is how it says so, and nothing else in this file changes.
+      await route.fulfill(json(typeof body === 'function' ? body() : body))
     })
   }
 

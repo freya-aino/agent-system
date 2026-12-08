@@ -36,6 +36,7 @@ use agent_s1::loops::Loops;
 use agent_s1::plugins::{Archive, MetaOptimizer, Selection};
 use agent_s1::service::Service;
 use agent_s1::shards::{Coordinator, DEFAULT_TTL_MS, MemoryLeases, WriterLoop};
+use agent_s1::startup::{Phase, Startup};
 use agent_s1::storelog::StoreLog;
 use agent_s1::writer::{Log, Writer};
 use http_body_util::{BodyExt, Full};
@@ -81,6 +82,14 @@ const WORKERS: usize = 4;
 /// How long an idle worker waits before asking the queue again. Long enough that an
 /// empty queue costs nothing, short enough that a submitted job starts promptly.
 const IDLE_MS: u64 = 250;
+
+/// How often the archive replay republishes how far it has read.
+///
+/// The fold runs for minutes on a shard with a thousand archive commits and this
+/// node serves while it does, so the figure has to move; once a second is faster
+/// than anyone reads it and costs one lock per second against a fold that holds the
+/// lock for none of it.
+const PROGRESS_MS: u64 = 1_000;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -239,6 +248,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         policy_ref
     };
 
+    // **Serve now.** Everything below this line is a fold, and the archive replay
+    // is a store read per record a thousand archive commits named — 19 minutes on
+    // the compose node's shard, during which this binary used to have no socket
+    // open at all. Not a refusal and not a holding page: an empty TCP reply, so the
+    // management interface that exists to explain what a node is doing was the one
+    // thing that could not load, and `docker compose up` looked like a stack that
+    // builds no UI.
+    //
+    // Three things make serving this early honest rather than merely earlier:
+    //
+    // * **The store is open and the dashboard projections are folded.** Both are
+    //   above: a read here is answered from the log's own fold, not from an empty
+    //   struct. Those two stay ahead of the bind, which is why the bind is here and
+    //   not at the top of `main`.
+    // * **Every route that waits on a fold below says so.** `Service::startup`
+    //   carries the phase, and `/archive`, `/promotions` and `/campaigns` name it
+    //   instead of serving a part-built projection as a finished one
+    //   (`agent_s1::startup`, `web/SPEC.md` rule 6).
+    // * **A refusal below is still fatal.** `open_search` exits non-zero on a
+    //   misconfigured population exactly as before. The node now answers requests
+    //   for the seconds before it does, which is a better failure than a port that
+    //   never opens and no message anywhere but stderr.
+    //
+    // The accept loop is a task and `main` waits on it at the end, so a bind error
+    // is still fatal at the point of bind and an accept error still ends the
+    // process.
+    let serving = serve_on(
+        TcpListener::bind(&bind).await?,
+        Arc::clone(&service),
+        Arc::clone(&store),
+        shard.clone(),
+        web_root.clone(),
+    );
+    eprintln!("s1: listening on {bind}");
+
     // The search loop, if this node runs one. Built before the tick so a
     // misconfigured population fails the start rather than failing quietly on the
     // first generation an hour later.
@@ -247,7 +291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("s1: no search configured; this node serves the API only");
             None
         }
-        Some(config) => match open_search(&store, config, &connections, &shard).await {
+        Some(config) => match open_search(&store, config, &connections, &shard, &service).await {
             Ok(loops) => {
                 let variations = loops.environment().swarms.len();
                 eprintln!(
@@ -342,7 +386,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // The promotion queue, folded from the log before anything serves `/promotions`.
+    // The promotion queue, folded from the log. **`/promotions` is already being
+    // served**, and answers with this phase's sentence until the fold lands: the
+    // route's own `rebuilding` field, because an empty queue and a queue nothing has
+    // read yet render as the same empty table.
     //
     // A second pass over the log rather than part of the first, because rebuilding a
     // proposal needs the candidate's Unit and the registry that holds it belongs to
@@ -350,6 +397,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // resolve a candidate against and serves no queue — which is honest: it is not
     // the node that judged them.
     if let Some(loops) = search.as_mut() {
+        service.lock().await.startup = Some(Startup::at(Phase::RebuildingPromotions));
         let log = StoreLog::new(Arc::clone(&store));
         let mut from = 0u64;
         let mut queued = 0usize;
@@ -379,6 +427,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
+
+    // Every fold the search feeds has run, so nothing is pending. `None` rather than
+    // a `Ready` phase: the absence is the claim, and the routes above read it as
+    // "answer normally" without a third state to handle.
+    service.lock().await.startup = None;
 
     // Results travel from the workers to the writer over a channel, because only the
     // lease holder appends. A remote worker would POST them instead; the seam is the
@@ -590,37 +643,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let listener = TcpListener::bind(&bind).await?;
-    eprintln!("s1: listening on {bind}");
-    let serving_shard_name: Arc<ShardId> = Arc::new(shard.clone());
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let io = TokioIo::new(stream);
-        let service = Arc::clone(&service);
-        let web_root = web_root.clone();
-        let serving_store = Arc::clone(&store);
-        // The shard this node writes. The store-served reads are per shard — C4's
-        // `query` scans one shard's indexes and pages on a cursor inside it — so the
-        // name has to reach the handler rather than being guessed from a parameter a
-        // caller might not send.
-        let serving_shard = Arc::clone(&serving_shard_name);
-        tokio::spawn(async move {
-            let handler = service_fn(move |request: Request<hyper::body::Incoming>| {
-                let service = Arc::clone(&service);
-                let web_root = web_root.clone();
-                let store = Arc::clone(&serving_store);
-                let shard = Arc::clone(&serving_shard);
-                async move {
-                    Ok::<_, std::convert::Infallible>(
-                        serve(service, store, shard, web_root, request).await,
-                    )
+    // The accept loop runs for the life of the process, so waiting on it here is
+    // what keeps `main` alive — and an accept error still ends it, with the status
+    // it had when the loop was `main`'s own tail.
+    serving.await??;
+    Ok(())
+}
+
+/// Accept connections on an already-bound listener, for as long as the process runs.
+///
+/// A task rather than the tail of `main`, because the bind happens before the search
+/// folds and those folds are the rest of `main`. The listener is passed in bound:
+/// a port this node cannot take is a start-up failure and belongs at the point in
+/// `main` that reports one, not in a task whose error arrives later.
+fn serve_on(
+    listener: TcpListener,
+    service: Arc<Mutex<Service>>,
+    store: Arc<agent_store::Store<agent_store::backend::any::AnyBackend>>,
+    shard: ShardId,
+    web_root: Option<std::path::PathBuf>,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    let serving_shard_name: Arc<ShardId> = Arc::new(shard);
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let io = TokioIo::new(stream);
+            let service = Arc::clone(&service);
+            let web_root = web_root.clone();
+            let serving_store = Arc::clone(&store);
+            // The shard this node writes. The store-served reads are per shard — C4's
+            // `query` scans one shard's indexes and pages on a cursor inside it — so the
+            // name has to reach the handler rather than being guessed from a parameter a
+            // caller might not send.
+            let serving_shard = Arc::clone(&serving_shard_name);
+            tokio::spawn(async move {
+                let handler = service_fn(move |request: Request<hyper::body::Incoming>| {
+                    let service = Arc::clone(&service);
+                    let web_root = web_root.clone();
+                    let store = Arc::clone(&serving_store);
+                    let shard = Arc::clone(&serving_shard);
+                    async move {
+                        Ok::<_, std::convert::Infallible>(
+                            serve(service, store, shard, web_root, request).await,
+                        )
+                    }
+                });
+                if let Err(error) = http1::Builder::new().serve_connection(io, handler).await {
+                    eprintln!("s1: connection: {error}");
                 }
             });
-            if let Err(error) = http1::Builder::new().serve_connection(io, handler).await {
-                eprintln!("s1: connection: {error}");
-            }
-        });
-    }
+        }
+    })
 }
 
 async fn serve(
@@ -1151,7 +1224,12 @@ async fn open_search(
     config: &SearchConfig,
     connections: &[agent_s1::config::ConnectionConfig],
     shard: &str,
+    service: &Arc<Mutex<Service>>,
 ) -> Result<Loops, Box<dyn std::error::Error>> {
+    // This node is already serving (see the bind above), so every phase of what
+    // follows is published as it begins rather than inferred from a port that is
+    // not open yet.
+    service.lock().await.startup = Some(Startup::at(Phase::OpeningSearch));
     let env = agent_s1::evaluate::Environment::load_variations(
         store,
         &config.swarm,
@@ -1241,12 +1319,13 @@ async fn open_search(
         );
         let spec = view.spec().id.clone();
         loops.with_archive(view);
+        service.lock().await.startup = Some(Startup::at(Phase::FoldingArchive));
         // And then the fold that makes it a projection rather than a cache of this
         // process's own run. Before this, a restarted writer served 1920 cells with
         // nothing in any of them over a population of a thousand generations, and
         // `GET /archive`'s coverage could only ever mean "since this writer
         // started".
-        rebuild_archive(store, &mut loops, &shard_id, &spec).await?;
+        rebuild_archive(store, &mut loops, &shard_id, &spec, service).await?;
     }
 
     // The campaign, if C7 drives this population. Built at start-up so a campaign
@@ -1295,6 +1374,7 @@ async fn rebuild_archive(
     loops: &mut Loops,
     shard: &agent_contracts::types::ShardId,
     spec: &agent_contracts::types::HashId,
+    service: &Arc<Mutex<Service>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let log = StoreLog::new(Arc::clone(store));
     let mut folded = agent_s1::archive::Folded::default();
@@ -1317,8 +1397,81 @@ async fn rebuild_archive(
             folded.unreadable
         );
     }
-    let input = agent_s1::archive::replay_input(store.as_ref(), folded).await;
-    loops.rebuild_archive(&input)?;
+    // The dereference, which is the part that takes minutes, published as a
+    // fraction while it runs.
+    //
+    // **A counter and a task rather than a callback.** `replay_input` is async and
+    // awaits a store read per pair; a callback that locked the `Service` would make
+    // the fold's inner loop contend with every request this node is now serving, for
+    // a number nobody reads more than once a second. So the fold increments an
+    // atomic it knows nothing else about, and one task copies it into the published
+    // phase on a timer.
+    let named = folded
+        .commits
+        .iter()
+        .map(|commit| commit.shown.len() as u64)
+        .sum::<u64>();
+    let resolved = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let reporting = {
+        let resolved = Arc::clone(&resolved);
+        let service = Arc::clone(service);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(PROGRESS_MS)).await;
+                let mut service = service.lock().await;
+                // Only ever a refinement of the phase this fold is in: a start-up
+                // that has moved on is not overwritten by a timer that has not
+                // noticed, which it could not be anyway — the task is stopped below
+                // before the next phase is published — and this makes that ordering
+                // a property of the code rather than of the schedule.
+                if let Some(startup) = service.startup.as_mut()
+                    && startup.phase == Phase::FoldingArchive
+                {
+                    startup.archive_named = Some(named);
+                    startup.archive_resolved =
+                        Some(resolved.load(std::sync::atomic::Ordering::Relaxed));
+                }
+            }
+        })
+    };
+    let input = agent_s1::archive::replay_input(store.as_ref(), folded, &resolved).await;
+    reporting.abort();
+
+    // And the second half: the same records shown to the view through the same
+    // `rebuild::apply` a live commit uses. Synchronous arithmetic rather than store
+    // reads, and on a shard of this size the longest single stretch of the boot — so
+    // it is published the same way, over its own total. Its own, because `input`
+    // carries only the pairs that dereferenced: counting against the first phase's
+    // denominator would leave the figure short of it by exactly the shortfall.
+    //
+    // It blocks this thread and not the runtime's workers, which is why the
+    // reporting task below still ticks and why this node answers requests
+    // throughout.
+    let applying = input.commits.iter().map(|c| c.len() as u64).sum::<u64>();
+    let applied = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // The phase before the task that refines it, so the task's first tick cannot
+    // land on the previous phase and republish its numbers under this one.
+    service.lock().await.startup = Some(Startup::at(Phase::ReplayingArchive));
+    let reporting = {
+        let applied = Arc::clone(&applied);
+        let service = Arc::clone(service);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(PROGRESS_MS)).await;
+                let mut service = service.lock().await;
+                if let Some(startup) = service.startup.as_mut()
+                    && startup.phase == Phase::ReplayingArchive
+                {
+                    startup.archive_named = Some(applying);
+                    startup.archive_resolved =
+                        Some(applied.load(std::sync::atomic::Ordering::Relaxed));
+                }
+            }
+        })
+    };
+    let outcome = loops.rebuild_archive(&input, &applied);
+    reporting.abort();
+    outcome?;
     let rebuild = loops.archive_rebuild();
     match rebuild.state {
         agent_s1::archive::RebuildState::Empty => eprintln!(

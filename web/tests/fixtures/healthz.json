@@ -10,5 +10,6 @@
   "ok": true,
   "profile": "dev",
   "scrub_violations": {},
-  "search": null
+  "search": null,
+  "startup": null
 }

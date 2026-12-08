@@ -1400,6 +1400,28 @@ Seven defects this uncovered, each of them a claim stronger than the log support
   start-up, where the replay of 47,561 records over 241 generations took **61 s of a
   67 s** boot.
 
+  **Closed, for the start-up half: the port opens before the replay.** The same
+  compose node at generation 3242 — 996 archive commits — took **19 minutes** to
+  boot, and for all 19 it had no socket open at all: `TcpListener::bind` was the tail
+  of `main` and the replay ran above it, so `http://127.0.0.1:58080/` answered with
+  an empty TCP reply rather than a refusal. The management interface whose purpose is
+  to say what a node is doing was the one thing that could not load while it was
+  doing it, and `docker compose up` read as a stack that builds no UI. The bind now
+  sits immediately after the store opens and the dashboard projections are folded,
+  and the folds the search needs run behind it under `Service::startup`
+  (`crates/s1/src/startup.rs`): `/healthz` carries the phase, and `/archive`,
+  `/promotions` and `/campaigns` name the phase they are waiting on instead of
+  serving a part-built projection as a finished one. The replay is **two** phases
+  with a fraction each, which is what the first measurement of it got wrong: the
+  dereference (`replay_input`, a store read per pair the log named) and the apply
+  (`Loops::rebuild_archive`, synchronous arithmetic over the pairs that
+  dereferenced). On the node above the second is the longer, and a single figure
+  would have sat at "done" through all of it. Their denominators differ by
+  `rebuild.missing`, so they are published per phase rather than merged. The replay is not faster — that is the per-member record write above,
+  and it is the same term — but it is now something an operator can watch rather than
+  a dead port. The *read* half stands as described: a request that arrives while the
+  writer holds the mutex still waits out the turn.
+
   **What settling it would involve, and it is a design decision rather than a
   patch.** The read models are folds and the writer is the only mutator, so the
   shape available without a crate is a published snapshot: the tick builds an

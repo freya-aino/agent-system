@@ -27,6 +27,16 @@
 # archive filling as generations land. Nothing reaches the network and nothing is
 # spent: the only connection is `inproc://fake`.
 #
+# **The interface answers before the node has finished starting, on purpose.** The
+# `state` volume survives a `down`, so a stack that has been searching for a while
+# comes back up over a log with thousands of archive commits — and folding the
+# archive back out of that log is a store read per record, which runs for minutes.
+# S1 binds its port before that fold rather than after it, so the page loads and
+# says which fold it is running and how far it has read (`crates/s1/src/startup.rs`).
+# Archive, Promotions and Campaigns name the phase they are waiting on until it
+# lands. `docker compose down -v` drops the volume and the next boot is immediate,
+# at the cost of every generation searched so far.
+#
 # The dev tokens the binary prints are the usual four literals; `dev-viewer-token`
 # is enough to read every view.
 #

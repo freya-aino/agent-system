@@ -78,6 +78,7 @@ pub mod rl;
 pub mod service;
 pub mod shards;
 pub mod sign;
+pub mod startup;
 pub mod storelog;
 pub mod telemetry;
 pub mod tests_support;

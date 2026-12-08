@@ -212,8 +212,19 @@ async fn open_search(store: &Arc<Store<AnyBackend>>, config: &SearchConfig) -> (
 
     let folded =
         agent_s1::archive::fold_recorded(agent_s1::archive::Folded::default(), &spec, &events);
-    let input = agent_s1::archive::replay_input(store.as_ref(), folded).await;
-    loops.rebuild_archive(&input).expect("the replay runs");
+    let read = std::sync::atomic::AtomicU64::new(0);
+    let input = agent_s1::archive::replay_input(store.as_ref(), folded, &read).await;
+    // What the start-up publishes as it folds: one count per pair it was asked for,
+    // which is what makes the figure a fraction of `named` rather than of the
+    // subset that happened to resolve.
+    assert_eq!(
+        read.load(std::sync::atomic::Ordering::Relaxed),
+        input.named,
+        "the progress counter counts every pair the fold was asked for"
+    );
+    loops
+        .rebuild_archive(&input, &std::sync::atomic::AtomicU64::new(0))
+        .expect("the replay runs");
     (loops, fence)
 }
 
@@ -414,15 +425,19 @@ async fn a_record_the_store_cannot_produce_makes_the_rebuild_partial() {
         record: HashId::from_sha256([0xab; 32]),
     });
 
-    let input = agent_s1::archive::replay_input(store.as_ref(), folded).await;
+    let read = std::sync::atomic::AtomicU64::new(0);
+    let input = agent_s1::archive::replay_input(store.as_ref(), folded, &read).await;
     assert_eq!(input.missing, 1, "the address is not in the store");
+    // Counted even though it could not be dereferenced: a pair the store cannot
+    // produce is progress through the fold, and the shortfall is `missing`.
+    assert_eq!(read.load(std::sync::atomic::Ordering::Relaxed), input.named);
 
     let (mut loops, _) = open_search(&store, &config).await;
     // `open_search` has already replayed this log, so the view holds entries: a
     // second replay into it would apply every record twice and reorder the lineage
     // roots the island assignment indexes into.
     let err = loops
-        .rebuild_archive(&input)
+        .rebuild_archive(&input, &std::sync::atomic::AtomicU64::new(0))
         .expect_err("a view that already holds entries is not one to replay into");
     assert!(err.to_string().contains("archive"), "{err}");
 
@@ -437,7 +452,9 @@ async fn a_record_the_store_cannot_produce_makes_the_rebuild_partial() {
     .await
     .expect("a second view over the same spec");
     fresh.with_archive(view);
-    fresh.rebuild_archive(&input).expect("the replay runs");
+    fresh
+        .rebuild_archive(&input, &std::sync::atomic::AtomicU64::new(0))
+        .expect("the replay runs");
     let rebuild = fresh.archive_rebuild();
     assert_eq!(rebuild.state, agent_s1::archive::RebuildState::Partial);
     assert_eq!(rebuild.missing, 1);

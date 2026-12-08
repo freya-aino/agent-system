@@ -64,6 +64,8 @@ use agent_metrics::Evaluated;
 use agent_obs::sink::Draft;
 use agent_store::Store;
 use agent_store::backend::Backend;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::ArchiveConfig;
@@ -423,7 +425,19 @@ impl ReplayInput {
 /// deleted), which is why this loads closures itself rather than reusing the
 /// registry `open_search` built from the surviving members: an elite that was
 /// replaced ten generations ago is in the view's history and not in the population.
-pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> ReplayInput {
+/// Dereference everything the fold named, so the view can be shown it again.
+///
+/// **`progress` is how the start-up says it is making any.** This is the long part
+/// of a boot — a store read per pair, and a shard of a thousand archive commits
+/// names hundreds of thousands of them — and S1 now serves while it runs, so the
+/// count has to be observable from outside this function. It is incremented per pair
+/// *attempted*: a pair the store cannot produce is progress too, and the shortfall
+/// is `ReplayInput::missing`, which is reported on its own.
+pub async fn replay_input<B: Backend>(
+    store: &Store<B>,
+    folded: Folded,
+    progress: &AtomicU64,
+) -> ReplayInput {
     let mut input = ReplayInput {
         commits: Vec::with_capacity(folded.commits.len()),
         units: BTreeMap::new(),
@@ -443,6 +457,7 @@ pub async fn replay_input<B: Backend>(store: &Store<B>, folded: Folded) -> Repla
         let mut shown = Vec::with_capacity(commit.shown.len());
         for pair in &commit.shown {
             input.named += 1;
+            progress.fetch_add(1, Ordering::Relaxed);
             if unresolvable.contains(&pair.record) || unresolvable.contains(&pair.unit) {
                 input.missing += 1;
                 continue;

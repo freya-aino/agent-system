@@ -203,6 +203,20 @@ pub struct Service {
     /// `Route::ListCampaigns` a claim about the deployment rather than about this
     /// process.
     pub campaigns: crate::campaign::Ledger,
+    /// What this node's start-up is still doing, or `None` once it has finished.
+    ///
+    /// **S1 binds its port before the search is built**, so for the length of the
+    /// archive replay the read models the search feeds are legitimately empty. An
+    /// empty archive, an empty promotion queue and a `running: null` campaign are
+    /// each the same sentence as a state that means something else entirely, so
+    /// every route whose answer waits on a fold says which phase it is waiting on
+    /// rather than serving the part-built projection as a finished one
+    /// (`web/SPEC.md` rule 6, and `crate::startup` for why the bind moved).
+    ///
+    /// `None` is the claim that nothing is pending, which is why there is no
+    /// `Ready` phase: the absence says it once instead of every reader handling a
+    /// third state.
+    pub startup: Option<crate::startup::Startup>,
 }
 
 impl Service {
@@ -247,6 +261,10 @@ impl Service {
             // Empty rather than absent: a log that names no campaign is a readable
             // state, and the route says which of the two it is.
             campaigns: crate::campaign::Ledger::default(),
+            // Nothing is pending until a start-up says so. A `Service` built by a
+            // test or by a node with no search never sets it, and the routes below
+            // then behave exactly as they did before the bind moved.
+            startup: None,
         }
     }
 
@@ -495,6 +513,20 @@ impl Service {
             // the feed is live, the generation counter climbs, and the archive is
             // empty. `web/SPEC.md` rule 5 — always show why.
             "search": self.search_status,
+            // What the start-up is still doing, or `null` once it has finished.
+            //
+            // Here because `/healthz` is the one route the shell reads whatever
+            // view is open, and because it is the only unauthenticated one: a node
+            // whose panels are all empty for twenty minutes should be able to say
+            // why before a token is entered. The phase's own `waiting` names the
+            // routes it has not finished answering for.
+            "startup": self.startup.map(|s| json!({
+                "phase": s.phase,
+                "waiting": s.phase.waiting(),
+                "archive_named": s.archive_named,
+                "archive_resolved": s.archive_resolved,
+                "said": s.sentence(),
+            })),
         })
     }
 
@@ -507,13 +539,17 @@ impl Service {
     /// `coverage.total`, so a client can draw the unreached part without being
     /// handed a fabricated row for every cell nothing has reached.
     ///
-    /// **`rebuilt` is `false` and `as_of` is when the snapshot was taken.**
-    /// `docs/roadmap.md` records the gap: C5's view is a projection this service
-    /// does not rebuild at start-up, because a replay needs the `FitnessRecord` a
-    /// placement was decided on and the log carries only the evaluation's hash. So
-    /// the coverage figure means "since this writer started", and the two fields
-    /// are what make it impossible to present as lifetime coverage. Serving the
-    /// fraction alone would have been a number a review would quote.
+    /// **`rebuilt` is the start-up fold's own verdict, not a constant.** It was
+    /// hardcoded `false` while nothing replayed the view, and a replay landed:
+    /// `archive::replay_input` dereferences the `Evaluated` each placement was
+    /// decided on and `Loops::rebuild_archive` shows the view the same records
+    /// through the same `rebuild::apply` the live commit uses. So `rebuilt` is
+    /// `rebuild.is_rebuilt()` and the three outcomes behind it — rebuilt, rebuilt in
+    /// part, empty — travel with it in `rebuild`, each with the counts that support
+    /// it. With `rebuilt: true` the coverage figure is lifetime coverage; with
+    /// `false` it means "since this writer started", and `as_of` is what makes that
+    /// readable either way. Serving the fraction alone would have been a number a
+    /// review would quote.
     ///
     /// **A node with no search refuses rather than inventing an empty archive.**
     /// `Config::dev` sets `search: None`: there is no population, no spec and so
@@ -547,6 +583,18 @@ impl Service {
                 detail: "this population searches without an archive, which `[search.archive]` \
                          is what declares: the funnel runs and no cell is ever taken"
                     .to_owned(),
+            });
+        }
+        // Still starting, which is a *fourth* situation and the one that lasts
+        // longest: the replay this route's coverage figure depends on has not
+        // finished reading the log. Checked before the snapshot because a start-up
+        // that has got as far as publishing the rebuilt snapshot has left this
+        // phase — so the order is what makes the two answers exclusive — and said
+        // ahead of the writer's sentence because "the writer has not committed a
+        // generation yet" is true here and is not the reason.
+        if let Some(startup) = self.startup {
+            return Err(S1Error::Unavailable {
+                detail: startup.sentence(),
             });
         }
         let snapshot = self.search_snapshot.as_ref().ok_or_else(|| {
@@ -596,13 +644,20 @@ impl Service {
             "unreadable": self.campaigns.unreadable(),
             "campaigns": self.campaigns.records(),
             "running": self.campaign_running,
-            "running_absent": self.campaign_running.as_ref().map_or(
-                Some(
+            // Three reasons `running` is null, not one. The campaign is built as
+            // part of opening the search, so a node still in that phase declares
+            // nothing *yet* — and saying "`[search.campaign]` declares none" there
+            // would be the config's answer given on the start-up's behalf, which is
+            // the one mistake moving the bind earlier could introduce here.
+            "running_absent": match (&self.campaign_running, self.startup) {
+                (Some(_), _) => None,
+                (None, Some(startup)) => Some(startup.sentence()),
+                (None, None) => Some(
                     "this node drives no campaign: `[search.campaign]` declares none, so C6 \
-                     runs bare generations and C7 drives nothing",
+                     runs bare generations and C7 drives nothing"
+                        .to_owned(),
                 ),
-                |_| None,
-            ),
+            },
         })
     }
 
@@ -839,6 +894,11 @@ impl Service {
                 .filter(|entry| !entry.decisions.is_empty())
                 .map(|entry| self.promotion_row(entry, now))
                 .collect::<Vec<_>>(),
+            // Why both lists are empty, when that is the reason. The queue is a
+            // fold of the log rebuilt during start-up, so until that phase is over
+            // "nothing is pending" and "nothing has been read yet" render as the
+            // same empty table — `web/SPEC.md` rule 6.
+            "rebuilding": self.startup.map(|s| s.sentence()),
         })
     }
 
@@ -2573,6 +2633,134 @@ mod tests {
             }))
             .expect("a search section"),
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Serving while the start-up folds
+    //
+    // S1 binds its port before the archive replay, which takes minutes on a shard
+    // with a thousand archive commits (`crate::startup`). These are the claim that
+    // serving earlier did not buy an empty page for a blank one: every route whose
+    // answer waits on a fold names the phase instead of serving the part-built
+    // projection as a finished one.
+    // -----------------------------------------------------------------------
+
+    /// The long phase, and the one a reader is most likely to be looking at: the
+    /// archive refuses with the fold's own progress rather than with the writer's
+    /// sentence, which is true here and is not the reason.
+    #[test]
+    fn the_archive_refuses_with_the_fold_it_is_waiting_on() {
+        let mut service = service();
+        with_search(&mut service);
+        service.startup = Some(crate::startup::Startup {
+            phase: crate::startup::Phase::FoldingArchive,
+            archive_named: Some(392_118),
+            archive_resolved: Some(12_431),
+        });
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 503, "{:?}", response.body);
+        let detail = response.body["error"]["detail"]
+            .as_str()
+            .expect("a detail")
+            .to_owned();
+        assert!(detail.contains("folded back out of"), "{detail}");
+        assert!(detail.contains("12431 of 392118"), "{detail}");
+        assert!(
+            !detail.contains("has not published"),
+            "the writer's sentence is true here and is not the reason: {detail}"
+        );
+    }
+
+    /// And once the start-up is over the route answers as it always did — the
+    /// absence of a phase is what says nothing is pending, so a published snapshot
+    /// is served and not shadowed by a lingering state.
+    #[test]
+    fn a_finished_start_up_leaves_the_archive_route_as_it_was() {
+        let mut service = service();
+        with_search(&mut service);
+        let filled = crate::tests_support::filled_archive();
+        service.search_snapshot = Some(crate::archive::snapshot(
+            &filled.view,
+            &filled.metric,
+            1_700_000_000_000,
+            crate::archive::SnapshotRebuild::none(),
+        ));
+        assert!(service.startup.is_none());
+        let response = service.handle("GET", "/archive", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+    }
+
+    /// An empty promotion queue mid-rebuild is not an empty promotion queue.
+    #[test]
+    fn the_promotion_queue_says_when_it_has_not_been_read_yet() {
+        let mut service = service();
+        with_search(&mut service);
+        service.startup = Some(crate::startup::Startup::at(
+            crate::startup::Phase::RebuildingPromotions,
+        ));
+        let response = service.handle("GET", "/promotions", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["pending"], json!([]));
+        let said = response.body["rebuilding"].as_str().expect("a sentence");
+        assert!(said.contains("promotion queue is being rebuilt"), "{said}");
+
+        // And nothing to explain once the fold has run: `rebuilding` is absent, so
+        // an empty queue reads as an empty queue.
+        service.startup = None;
+        let response = service.handle("GET", "/promotions", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.body["rebuilding"], json!(null));
+    }
+
+    /// A campaign built as part of opening the search is not a campaign the config
+    /// declines to declare. Answering the first with the second's sentence is the
+    /// one mistake moving the bind earlier could introduce on this route.
+    #[test]
+    fn a_starting_node_does_not_claim_its_config_declares_no_campaign() {
+        let mut service = service();
+        with_search(&mut service);
+        service.startup = Some(crate::startup::Startup::at(
+            crate::startup::Phase::OpeningSearch,
+        ));
+        let response = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        assert_eq!(response.body["running"], json!(null));
+        let said = response.body["running_absent"]
+            .as_str()
+            .expect("a sentence");
+        assert!(said.contains("still starting"), "{said}");
+        assert!(!said.contains("declares none"), "{said}");
+
+        service.startup = None;
+        let response = service.handle("GET", "/campaigns", Some("t-viewer"), &json!({}), 1_000);
+        let said = response.body["running_absent"]
+            .as_str()
+            .expect("a sentence");
+        assert!(said.contains("declares none"), "{said}");
+    }
+
+    /// `/healthz` carries the phase, because it is the route the shell reads whatever
+    /// view is open and the only one that needs no token: a node whose panels are all
+    /// empty should be able to say why before a session begins.
+    #[test]
+    fn healthz_says_which_fold_the_node_is_still_running() {
+        let mut service = service();
+        service.startup = Some(crate::startup::Startup {
+            phase: crate::startup::Phase::FoldingArchive,
+            archive_named: Some(10),
+            archive_resolved: Some(4),
+        });
+        let response = service.handle("GET", "/healthz", None, &json!({}), 1_000);
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        let startup = &response.body["startup"];
+        assert_eq!(startup["phase"], "folding_archive");
+        assert_eq!(startup["archive_resolved"], 4);
+        assert_eq!(startup["archive_named"], 10);
+        // The routes this phase has not finished answering for, so a reader looking
+        // at one empty panel is told whether this is the reason for that one.
+        assert_eq!(startup["waiting"], json!(["/archive"]));
+
+        service.startup = None;
+        let response = service.handle("GET", "/healthz", None, &json!({}), 1_000);
+        assert_eq!(response.body["startup"], json!(null));
     }
 
     /// Everything the Archive view asks for: coverage against the spec's own grid,

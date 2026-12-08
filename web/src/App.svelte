@@ -124,6 +124,10 @@
       refusal = error
     }
     start()
+    // Only while the node says it is still starting; `pollWhileStarting` is a no-op
+    // on a node that has finished, so a started node is read exactly as often as
+    // before (once).
+    pollWhileStarting()
     // Every panel on screen was answered for the previous caller — usually
     // refused. Tell the resources, or a token that worked looks like one that
     // did not.
@@ -132,8 +136,46 @@
 
   connect()
 
+  // Re-read `/healthz` while the node says it is still starting.
+  //
+  // The shell reads health once, on connect, which is right for everything else on
+  // it: a profile and a node name do not change under a running process. A start-up
+  // phase does — it is a fold with a progress figure and it ends — so a banner read
+  // once would sit there with a stale fraction and then never clear. The poll exists
+  // only while there is a phase to report and stops the moment there is not, so a
+  // node that has finished starting is read exactly as often as before (once).
+  const STARTUP_POLL_MS = 2000
+  let polling = null
+  $: startup = status && status.startup ? status.startup : null
+
+  // A chain of timeouts rather than an interval in a reactive block: the poll writes
+  // `status` and the banner reads it, so a `$:` block that did both would be a
+  // cyclical dependency — which is what Svelte says, and it is right. It also means
+  // the next read is scheduled only after the previous one has answered, so a node
+  // whose `/healthz` is slow is polled less rather than queued against itself.
+  function pollWhileStarting() {
+    clearTimeout(polling)
+    polling = null
+    if (!status || !status.startup) return
+    polling = setTimeout(async () => {
+      try {
+        status = await health()
+      } catch {
+        // Not reported here. `/healthz` is also what `connect` reads and its
+        // refusal is already rendered below; a poll that overwrote that with its
+        // own error would replace the account of what is wrong with the account of
+        // the last retry. The next tick either answers or this banner stops moving,
+        // which is the honest signal.
+      }
+      pollWhileStarting()
+    }, STARTUP_POLL_MS)
+  }
+
   if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', () => stopFeed())
+    window.addEventListener('beforeunload', () => {
+      stopFeed()
+      clearTimeout(polling)
+    })
     // No `hashchange` listener here: the `route` store owns that subscription, and a
     // second one would be a second answer to what the URL currently is.
   }
@@ -222,6 +264,37 @@
         <button on:click={() => use(value)}>{role}</button>
       {/each}
     </span>
+  </p>
+{/if}
+
+<!-- A node that is serving before it has finished starting, said once and in the
+     shell.
+     S1 binds its port as soon as the store is open and the dashboard projections are
+     folded, and goes on building the search after that — the archive replay is a
+     store read per record the log named, which is minutes on a shard with a thousand
+     archive commits. Before the bind moved, that was the window in which this page
+     could not load at all: not a refusal, an empty TCP reply. So the page loads, and
+     this is the sentence that makes the empty panels behind it readable. Shell chrome
+     rather than each view's own banner, for the same reason as the finished-search
+     line: it is true of the node, and it explains Archive, Promotions and Campaigns
+     standing still at once. -->
+{#if startup}
+  <p class="starting">
+    <strong>This node is still starting.</strong>
+    {startup.said}
+    {#if startup.archive_named}
+      <!-- A fraction with both its terms, never a spinner: rule 1, and the reason
+           the original symptom was unreadable was that nothing said whether it was
+           making progress. -->
+      <progress value={startup.archive_resolved ?? 0} max={startup.archive_named}
+      ></progress>
+    {/if}
+    {#if startup.waiting && startup.waiting.length}
+      <span class="said">
+        Waiting on {startup.waiting.join(', ')} — those panels are empty because they
+        have not been read yet, not because there is nothing in them.
+      </span>
+    {/if}
   </p>
 {/if}
 
@@ -506,6 +579,26 @@
   /* Not `.banner`: a kill switch is a fault and this is a finished job. Drawing
      it in the refusal colour would make a configured end of the search read as
      something to page someone about. */
+  /* The start-up banner. The same register as `.finished` — a state of the node
+   * rather than a fault — and distinguished from it only by being transient, so it
+   * borrows that rule's surface rather than introducing a third one. */
+  .starting {
+    margin: 0;
+    padding: var(--s3) var(--s4);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--fg-2);
+    display: grid;
+    gap: var(--s2);
+  }
+  .starting strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .starting progress {
+    width: min(28rem, 100%);
+  }
+
   .finished {
     margin: 0;
     padding: var(--s3) var(--s4);
